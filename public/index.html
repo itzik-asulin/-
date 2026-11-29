@@ -19,6 +19,7 @@
 <header class="topbar">
   <div class="wrap top">
     <div class="brand">
+      <button class="menu-btn" id="btnMenu" type="button" aria-label="פתח את התפריט" aria-controls="side" aria-expanded="false"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <span class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h9M4 17h6"/><path d="m14 17 2.5 2.5L21 15"/></svg></span>
       <div class="brand-t">
         <h1>Ka-Ching</h1>
@@ -45,22 +46,31 @@
     <input type="file" id="fileCamera" accept="image/*" capture="environment">
   </label>
 
-  <div id="demoBanner"></div>
-  <section class="summary" id="summary" aria-label="סיכום"></section>
-  <div class="jobs" id="jobs"></div>
+  <div class="layout">
+    <nav class="side" id="side" role="tablist" aria-orientation="vertical" aria-label="תפריט">
+      <div class="side-h" role="presentation"><span class="side-title">תפריט</span><button class="side-toggle" id="btnSide" type="button" aria-label="כווץ את התפריט" title="כווץ את התפריט"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m13 6 6 6-6 6"/><path d="m5 6 6 6-6 6"/></svg></button></div>
+      <div class="side-g" role="presentation"><span class="side-gl" aria-hidden="true">ראשי</span>
+      <button class="tab" role="tab" id="tabbtn-board" data-tab="board" aria-selected="true" title="לוח עבודה" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span class="lbl">לוח עבודה</span></button>
+      <button class="tab" role="tab" id="tabbtn-goal" data-tab="goal" aria-selected="false" title="יעד 100%" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg><span class="lbl">יעד 100%</span><span class="cnt hidden" id="goalCnt"></span></button>
+      </div>
+      <div class="side-g" role="presentation"><span class="side-gl" aria-hidden="true">כספים</span>
+      <button class="tab" role="tab" id="tabbtn-income" data-tab="income" aria-selected="false" title="הכנסות" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span class="lbl">הכנסות</span></button>
+      <button class="tab" role="tab" id="tabbtn-expense" data-tab="expense" aria-selected="false" title="הוצאות" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14V4"/><path d="m8 8 4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span class="lbl">הוצאות</span></button>
+      <button class="tab" role="tab" id="tabbtn-vat" data-tab="vat" aria-selected="false" title="מע״מ" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5 5 19"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/></svg><span class="lbl">מע״מ</span></button>
+      <button class="tab" role="tab" id="tabbtn-recurring" data-tab="recurring" aria-selected="false" title="הוראות קבע" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg><span class="lbl">הוראות קבע</span></button>
+      <button class="tab" role="tab" id="tabbtn-donations" data-tab="donations" aria-selected="false" title="תרומות" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg><span class="lbl">תרומות</span></button>
+      </div>
+      <div class="side-g" role="presentation"><span class="side-gl" aria-hidden="true">משימות</span>
+      <button class="tab" role="tab" id="tabbtn-review" data-tab="review" aria-selected="false" title="ממתינות לאישור" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"/></svg><span class="lbl">ממתינות לאישור</span><span class="cnt acc hidden" id="reviewCnt"></span></button>
+      <button class="tab" role="tab" id="tabbtn-report" data-tab="report" aria-selected="false" title="דוח חוסרים" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h5"/></svg><span class="lbl">דוח חוסרים</span><span class="cnt" id="reportCnt"></span></button>
+      </div>
+    </nav>
+    <div class="content">
+      <div id="demoBanner"></div>
+      <section class="summary" id="summary" aria-label="סיכום"></section>
+      <div class="jobs" id="jobs"></div>
 
-  <nav class="tabs" role="tablist" aria-label="תצוגות">
-    <button class="tab" role="tab" id="tabbtn-board" data-tab="board" aria-selected="true" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>לוח<span class="tl-x"> עבודה</span></span></button>
-    <button class="tab" role="tab" id="tabbtn-goal" data-tab="goal" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg><span><span class="tl-x">יעד </span>100%</span><span class="cnt hidden" id="goalCnt"></span></button>
-    <button class="tab" role="tab" id="tabbtn-income" data-tab="income" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m8 10 4 4 4-4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span>הכנסות</span></button>
-    <button class="tab" role="tab" id="tabbtn-expense" data-tab="expense" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14V4"/><path d="m8 8 4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg><span>הוצאות</span></button>
-    <button class="tab" role="tab" id="tabbtn-vat" data-tab="vat" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5 5 19"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/></svg><span>מע״מ</span></button>
-    <button class="tab" role="tab" id="tabbtn-recurring" data-tab="recurring" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg><span><span class="tl-x">הוראות </span>קבע</span></button>
-    <button class="tab" role="tab" id="tabbtn-donations" data-tab="donations" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg><span>תרומות</span></button>
-    <button class="tab" role="tab" id="tabbtn-review" data-tab="review" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"/></svg><span>ממתינות<span class="tl-x"> לאישור</span></span><span class="cnt acc hidden" id="reviewCnt"></span></button>
-    <button class="tab" role="tab" id="tabbtn-report" data-tab="report" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h5"/></svg><span><span class="tl-x">דוח </span>חוסרים</span><span class="cnt" id="reportCnt"></span></button>
-    <button class="tab" role="tab" id="tabbtn-ask" data-tab="ask" aria-selected="false" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v10H9l-4 4z"/></svg><span>שאל<span class="tl-x"> את ה-AI</span></span></button>
-  </nav>
+
 
   <main>
     <section id="tab-board" class="board" role="tabpanel" aria-labelledby="tabbtn-board">
@@ -150,10 +160,20 @@
 
     <section id="tab-report" class="report hidden" role="tabpanel" aria-labelledby="tabbtn-report"></section>
 
-    <section id="tab-ask" class="report hidden" role="tabpanel" aria-labelledby="tabbtn-ask">
-      <div class="card">
-        <div class="card-h"><h2>שאל את ה-AI על הנתונים</h2><span class="meta">התשובה מתבססת על התנועות והמסמכים שבתקופה שבחרת</span></div>
-        <div class="ai-box">
+  </main>
+
+  <footer class="caps" id="caps"></footer>
+    </div>
+  </div>
+</div>
+<div class="side-scrim" id="sideScrim"></div>
+<button class="fab" id="btnAskFab" type="button" aria-label="שאל את ה-AI" aria-controls="askPanel" aria-expanded="false" title="שאל את ה-AI">
+  <svg class="fab-open" aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v10H9l-4 4z"/><path d="M9 9.5h6M9 12h4"/></svg>
+  <svg class="fab-close" aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+</button>
+<section class="ask-panel hidden" id="askPanel" role="dialog" aria-label="שאל את ה-AI">
+  <div class="ask-h"><div><h2>שאל את ה-AI</h2><p>על התנועות והמסמכים שבתקופה שבחרת</p></div><button class="iconbtn" id="btnAskClose" type="button" aria-label="סגור">×</button></div>
+  <div class="ai-box">
           <div class="presets">
             <button class="btn small" data-preset="סכם לי בקצרה מה חסר, ממי כדאי לבקש חשבוניות קודם, ומה הסכום הכולל שעדיין לא מגובה במסמך." type="button">מה הכי דחוף להשלים?</button>
             <button class="btn small" data-preset="אילו ספקים חוזרים כל חודש, ובאילו חודשים חסרה מהם חשבונית?" type="button">ספקים קבועים</button>
@@ -165,13 +185,8 @@
             <div class="actions" style="align-self:flex-end"><button class="btn primary" id="btnAsk" type="button">שאל</button><button class="btn hidden" id="btnAskStop" type="button">עצור</button></div>
           </div>
           <div class="ai-out" id="askOut"></div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="caps" id="caps"></footer>
 </div>
+</section>
 <div id="loginRoot"></div>
 <div id="modalRoot"></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>

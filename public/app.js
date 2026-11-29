@@ -1920,13 +1920,13 @@ async function driveBackfill(){
   else toast(fatal ? errText(fatal) : `${ok} חשבוניות הועתקו ל-Google Drive${failed ? `. ${failed} לא הצליחו, למשל כי הקובץ כבר לא נמצא במייל` : ''}.`, 7000);
 }
 function syncInputs(){ const p = period(); $('#pFrom').value = p.from; $('#pTo').value = p.to; $('#gq').value = S.settings.gmailQuery || DEFAULT_QUERY; }
-const TABS = ['board','goal','income','expense','vat','recurring','donations','review','report','ask'];
+const TABS = ['board','goal','income','expense','vat','recurring','donations','review','report'];
 function switchTab(tab){
   UI.tab = tab;
   document.body.dataset.tab = tab;
   for (const b of $$('.tab')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
   for (const t of TABS) $('#tab-' + t).classList.toggle('hidden', t !== tab);
-  if (matchMedia('(max-width:700px)').matches) $('#tabbtn-' + tab)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  setSideOpen(false);
   if (location.hash !== '#' + tab) history.replaceState(null, '', location.pathname + '#' + tab);
 }
 
@@ -2074,6 +2074,27 @@ $('#btnRescan').addEventListener('click', () => scanGmail(true));
 $('#btnMatch').addEventListener('click', runMatch);
 $('#btnExport').addEventListener('click', exportXlsx);
 $('#btnSettings').addEventListener('click', openSettings);
+/* תפריט הצד: מתקפל במחשב, נפתח כמגירה בטלפון. הבחירה לכווץ נשמרת בדפדפן הזה */
+function setSideOpen(open){ document.body.classList.toggle('side-open', open); $('#btnMenu')?.setAttribute('aria-expanded', String(open)); }
+function setSideMin(min){
+  document.body.classList.toggle('side-min', min);
+  const b = $('#btnSide'); if (b){ const t = min ? 'הרחב את התפריט' : 'כווץ את התפריט'; b.setAttribute('aria-label', t); b.title = t; }
+  try { localStorage.setItem('kc.sideMin', min ? '1' : '0'); } catch {}
+}
+try { if (localStorage.getItem('kc.sideMin') === '1') setSideMin(true); } catch {}
+$('#btnMenu').addEventListener('click', () => setSideOpen(!document.body.classList.contains('side-open')));
+$('#sideScrim').addEventListener('click', () => setSideOpen(false));
+$('#btnSide').addEventListener('click', () => { if (matchMedia('(max-width:900px)').matches) setSideOpen(false); else setSideMin(!document.body.classList.contains('side-min')); });
+/* "שאל את ה-AI": כפתור עגול שתמיד מופיע בתחתית המסך */
+function setAsk(open){
+  $('#askPanel').classList.toggle('hidden', !open);
+  document.body.classList.toggle('ask-open', open);
+  $('#btnAskFab').setAttribute('aria-expanded', String(open));
+  $('#btnAskFab').setAttribute('aria-label', open ? 'סגור את חלון השאלות' : 'שאל את ה-AI');
+  if (open) setTimeout(() => $('#askQ').focus(), 30);
+}
+$('#btnAskFab').addEventListener('click', () => setAsk($('#askPanel').classList.contains('hidden')));
+$('#btnAskClose').addEventListener('click', () => { setAsk(false); $('#btnAskFab').focus(); });
 $('#btnAsk').addEventListener('click', () => ask());
 $('#btnAskStop').addEventListener('click', () => askCtl?.abort());
 $('#askQ').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask(); });
@@ -2086,7 +2107,7 @@ for (const id of ['#pFrom', '#pTo']) $(id).addEventListener('change', () => {
   markDirty('settings'); renderAll();
 });
 for (const b of $$('.tab')) b.addEventListener('click', () => switchTab(b.dataset.tab));
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if ($('#modalRoot').innerHTML) closeModal(); else if (document.body.classList.contains('side-open')) setSideOpen(false); else if (!$('#askPanel').classList.contains('hidden')) setAsk(false); });
 // שומרים טיוטה של מה שהקלדת בכרטיסי האישור, כדי שרענון של המסך לא ימחק אותה
 function rvDraftCapture(e){
   const f = e.target.dataset?.f, card = e.target.closest?.('#tab-review .rv');
@@ -2299,6 +2320,7 @@ const fromHash = () => {
   // קישור מהמייל: #report:2026-10 פותח את הדוח על החודש הזה
   const m = h.match(/^report:(\d{4}-(0[1-9]|1[0-2]))$/);
   if (m){ UI.hashMonth = m[1]; setMonthPeriod(m[1]); switchTab('report'); return; }
+  if (h === 'ask'){ setAsk(true); return; }
   if (TABS.includes(h) && h !== UI.tab) switchTab(h);
 };
 fromHash(); window.addEventListener('hashchange', fromHash);
