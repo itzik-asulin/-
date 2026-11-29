@@ -47,7 +47,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 a{color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .num{font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate;white-space:nowrap}
-.wrap{max-width:1440px;margin:0 auto;padding:0 24px}
+.wrap{max-width:none;margin:0;padding:0 20px} /* האתר תופס את כל רוחב החלון, בלי שוליים ריקים בצדדים */
 
 /* פס עליון כחול: הכותרת בתוכו, וכרטיסי הסיכום עולים עליו */
 .topbar{--band:#1d3b66;background:var(--band);color:#fff;padding-bottom:68px;margin-bottom:-68px}
