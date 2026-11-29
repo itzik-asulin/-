@@ -84,7 +84,7 @@ const S = {
   sources: [], tx: [], emails: [], docs: [], links: [], rejects: [], overrides: {}, threads: {},
   demo: false
 };
-const UI = { txf: 'all', mf: 'all', df: 'all', txLimit: 150, mailLimit: 150, docLimit: 150, flowLimit: 200, tab: 'board', notes: { bank: null, mail: null, doc: null }, rvDraft: {} };
+const UI = { goalF: null, goalLimit: 200, txf: 'all', mf: 'all', df: 'all', txLimit: 150, mailLimit: 150, docLimit: 150, flowLimit: 200, tab: 'board', notes: { bank: null, mail: null, doc: null }, rvDraft: {} };
 const jobs = {};
 const CAP = { ready: false, me: null, ai: false, gmail: 'unknown', saveOk: null, report: null, drive: null };
 // שמירת העותק המקורי ב-Google Drive: רק כשהופעל בהגדרות וניתנה הרשאה
@@ -1111,7 +1111,7 @@ function stats(){
 /* ============================== תצוגה ============================== */
 function chip(st){ const m = ST[st]; return `<span class="chip ${m.cls}">${m.label}</span>`; }
 function money(t){ return `${t.dir === 'in' ? '+' : ''}${fmtMoney(t.amount)}`; }
-function renderAll(){ renderBanner(); renderSummary(); renderJobs(); renderNotes(); renderBank(); renderMail(); renderDocs(); renderReview(); renderReport(); renderFlows(); renderRecurring(); renderDonations(); renderVat(); renderCaps(); }
+function renderAll(){ renderBanner(); renderSummary(); renderJobs(); renderNotes(); renderBank(); renderMail(); renderDocs(); renderReview(); renderReport(); renderFlows(); renderRecurring(); renderDonations(); renderVat(); renderGoal(); renderCaps(); }
 function renderBanner(){
   const el = $('#demoBanner');
   if (!S.demo){ el.innerHTML = ''; return; }
@@ -1606,6 +1606,98 @@ function vatPrintHtml(){
     <footer class="p-foot">הופק ב-Ka-Ching.</footer>`;
 }
 
+/* ============================== יעד 100% ============================== */
+// היעד: כל שורה מ-100 ₪ ומעלה, בכל חשבונות הבנק וכרטיסי האשראי מתחילת 2026, סגורה.
+// סגורה = מותאמת למסמך, או חיוב מרוכז של כרטיס שהפירוט שלו בדף האשראי, או שאדם אישר שלא צריך מסמך.
+const GOAL_DEF = { from: '2026-01-01', min: 100, banks: 3, cards: 6 };
+const goalCfg = () => ({ ...GOAL_DEF, ...(S.settings.goal || {}) });
+const accKey = t => str(srcOf(t)?.label || 'חשבון לא ידוע');
+const GOAL_ST = {
+  matched: ['מותאם למסמך', 'ok'], card: ['פירוט בדף האשראי', 'ok'], manual: ['אושר: לא צריך מסמך', 'ok'],
+  auto: ['ה-AI: לא צריך מסמך', 'check'], open: ['פתוח', 'bad']
+};
+function goalState(t, hasCredit){
+  if (t._docs.length) return 'matched';
+  if (hasCredit && isCardBill(t)) return 'card';
+  const ov = S.overrides[t.id]?.needsDoc;
+  if (ov === 'no') return 'manual';
+  if (ov !== 'yes' && t.needsDoc === 'no' && !t.ruleBased && !t._rec && !t._don) return 'auto';
+  return 'open';
+}
+function goalData(){
+  const g = goalCfg(), today = todayISO();
+  const hasCredit = S.tx.some(t => kindOf(t) === 'credit');
+  const all = S.tx.filter(t => t.date >= g.from && t.date <= today);
+  const lines = all.filter(t => t.amount >= g.min).map(t => ({ t, st: goalState(t, hasCredit), acc: accKey(t), ym: t.date.slice(0, 7) }));
+  const months = []; for (let m = g.from.slice(0, 7); m <= today.slice(0, 7); m = nextYm(m)) months.push(m);
+  const accMap = new Map();
+  for (const s of S.sources){ const k = str(s.label || 'חשבון לא ידוע'); if (!accMap.has(k)) accMap.set(k, { name: k, kind: s.kind === 'credit' ? 'credit' : 'bank' }); }
+  for (const t of all){ const k = accKey(t); if (!accMap.has(k)) accMap.set(k, { name: k, kind: kindOf(t) }); }
+  const accs = [...accMap.values()].sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name, 'he') : a.kind === 'bank' ? -1 : 1));
+  const cells = new Map(); // acc|ym -> { any, lines, closed }
+  for (const t of all){ const k = accKey(t) + '|' + t.date.slice(0, 7); const c = cells.get(k) || { any: 0, lines: 0, closed: 0 }; c.any++; cells.set(k, c); }
+  for (const l of lines){ const c = cells.get(l.acc + '|' + l.ym); c.lines++; if (l.st !== 'open' && l.st !== 'auto') c.closed++; }
+  const by = st => lines.filter(l => l.st === st);
+  const closed = lines.filter(l => l.st !== 'open' && l.st !== 'auto').length;
+  let gaps = 0; for (const a of accs) for (const m of months) if (!cells.get(a.name + '|' + m)) gaps++;
+  return { g, lines, months, accs, cells, closed, pct: lines.length ? Math.floor(1000 * closed / lines.length) / 10 : 0, gaps,
+    open: by('open'), auto: by('auto'), matched: by('matched'), card: by('card'), manual: by('manual'),
+    banks: accs.filter(a => a.kind === 'bank').length, cards: accs.filter(a => a.kind === 'credit').length };
+}
+function renderGoal(){
+  const G = goalData(), g = G.g, f = UI.goalF;
+  const cnt = $('#goalCnt'); if (cnt){ cnt.textContent = G.open.length ? G.open.length : ''; cnt.classList.toggle('hidden', !G.open.length); }
+  const mLabel = m => HE_MONTHS[+m.slice(5, 7) - 1];
+  const cell = (a, m) => {
+    const c = G.cells.get(a.name + '|' + m);
+    const on = f && f.acc === a.name && f.ym === m ? ' sel' : '';
+    if (!c) return `<td class="gc miss${on}" title="לא הועלו תנועות של ${esc(a.name)} ל${esc(monthName(m))}">חסר דף</td>`;
+    if (!c.lines) return `<td class="gc none${on}" title="אין שורות מ-${g.min} ₪ ומעלה">—</td>`;
+    const pc = Math.floor(100 * c.closed / c.lines), done = c.closed === c.lines;
+    return `<td class="gc ${done ? 'done' : pc >= 70 ? 'mid' : 'low'}${on}"><button type="button" data-act="goal-cell" data-acc="${esc(a.name)}" data-ym="${m}" title="${esc(a.name)} · ${esc(monthName(m))}: ${c.closed} מתוך ${c.lines} סגורות">${done ? '✓' : `${c.lines - c.closed} פתוחות`}</button></td>`;
+  };
+  const grid = G.accs.length ? `<div class="tbl-wrap"><table class="goal-t"><thead><tr><th>חשבון</th>${G.months.map(m => `<th>${mLabel(m)}</th>`).join('')}</tr></thead><tbody>${G.accs.map(a => `<tr><th scope="row"><span class="chip ${a.kind === 'credit' ? 'rec' : 'muted'}">${a.kind === 'credit' ? 'אשראי' : 'בנק'}</span> ${esc(a.name)}</th>${G.months.map(m => cell(a, m)).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">עוד לא הועלו דפי בנק או אשראי.</div>';
+  let openList = G.open;
+  if (f) openList = openList.filter(l => (!f.acc || l.acc === f.acc) && (!f.ym || l.ym === f.ym));
+  openList = [...openList].sort((a, b) => b.t.date.localeCompare(a.t.date));
+  const shown = openList.slice(0, UI.goalLimit).map(l => l.t);
+  const sumOpen = openList.reduce((a, l) => a + l.t.amount, 0);
+  const banksOk = G.banks >= g.banks, cardsOk = G.cards >= g.cards;
+  $('#tab-goal').innerHTML = [
+    `<div class="hero goal${G.pct >= 100 && !G.gaps && banksOk && cardsOk ? ' in' : ''}"><div class="hero-k">התאמה מ-${fmtDateLong(g.from)} · כל שורה מ-${g.min} ₪ ומעלה</div><div class="hero-v num">${G.pct}%</div><div class="meter big"><i style="width:${Math.min(100, G.pct)}%"></i></div><div class="hero-s">${G.closed.toLocaleString('he-IL')} מתוך ${G.lines.length.toLocaleString('he-IL')} שורות סגורות · ${G.open.length + G.auto.length ? `נשארו ${(G.open.length + G.auto.length).toLocaleString('he-IL')}` : 'הכל סגור'}${G.gaps ? ` · ${G.gaps} חודשים בלי דף` : ''}</div></div>`,
+    `<div class="ftiles goal-tiles">
+      <div class="tile static${banksOk ? ' ok' : ' bad'}"><div class="k">חשבונות בנק שהועלו</div><div class="v">${G.banks} מתוך ${g.banks}</div><div class="s">${banksOk ? 'כל החשבונות הועלו' : 'חסרים דפים של חשבון בנק'}</div></div>
+      <div class="tile static${cardsOk ? ' ok' : ' bad'}"><div class="k">כרטיסי אשראי שהועלו</div><div class="v">${G.cards} מתוך ${g.cards}</div><div class="s">${cardsOk ? 'כל הכרטיסים הועלו' : 'חסרים דפים של כרטיס אשראי'}</div></div>
+      <div class="tile static${G.open.length ? ' bad' : ' ok'}"><div class="k">פתוחות: חסר מסמך</div><div class="v num">${G.open.length.toLocaleString('he-IL')}</div><div class="s">${G.open.length ? esc(fmtMoney(G.open.reduce((a, l) => a + l.t.amount, 0))) + ' בלי חשבונית או קבלה' : 'אין'}</div></div>
+      <div class="tile static${G.auto.length ? ' warn' : ' zero'}"><div class="k">ממתינות לאישור שלכם</div><div class="v num">${G.auto.length.toLocaleString('he-IL')}</div><div class="s">ה-AI אומר שלא צריך מסמך: העברות, עמלות, מיסים</div></div>
+    </div>`,
+    `<div class="card"><div class="card-h"><h2>מפת הכיסוי</h2><span class="meta">לכל חשבון ולכל חודש: ✓ הכל סגור, מספר = שורות פתוחות, "חסר דף" = לא הועלו תנועות. לחץ על משבצת כדי לראות את השורות שלה</span></div><div class="card-b">${grid}</div></div>`,
+    G.auto.length ? `<div class="card"><details><summary class="card-h" style="cursor:pointer"><h2>ממתינות לאישור: לפי ה-AI לא צריך מסמך</h2><span class="meta">${G.auto.length} שורות. עברו עליהן ואשרו. רק שורה שאדם אישר נחשבת סגורה</span><div class="actions"><button class="btn small primary" data-act="goal-approve-auto" type="button">אשר את כל ${G.auto.length}</button></div></summary><div class="card-b">${txTable([...G.auto].sort((a, b) => b.t.date.localeCompare(a.t.date)).slice(0, 300).map(l => l.t))}</div></details></div>` : '',
+    `<div class="card" id="goal-open"><div class="card-h"><h2>שורות פתוחות${f ? `: ${esc(f.acc)} · ${esc(monthName(f.ym))}` : ''}</h2><span class="meta">${openList.length.toLocaleString('he-IL')} שורות · ${esc(fmtMoney(sumOpen))}. לכל שורה: קשר מסמך, או "לא נדרש" אם באמת אין צורך</span><div class="actions">${f ? '<button class="btn small" data-act="goal-cell" data-acc="" data-ym="" type="button">הצג הכל</button>' : ''}<button class="btn small" data-act="goal-export" type="button">ייצוא לאקסל</button></div></div><div class="card-b">${shown.length ? txTable(shown) + (openList.length > shown.length ? `<button class="more" data-act="more" data-what="goal" type="button">הצג עוד ${Math.min(200, openList.length - shown.length)} מתוך ${openList.length - shown.length} שנותרו</button>` : '') : '<div class="empty">אין שורות פתוחות כאן.</div>'}</div></div>`,
+    `<div class="card"><details><summary class="card-h" style="cursor:pointer"><h2>הגדרות היעד</h2><span class="meta">מתאריך ${fmtDateLong(g.from)} · מ-${g.min} ₪ · ${g.banks} חשבונות בנק · ${g.cards} כרטיסי אשראי</span></summary><div class="card-b goal-set">
+      <label class="field"><span>מתאריך</span><input type="date" id="gFrom" value="${g.from}"></label>
+      <label class="field"><span>סכום מינימלי (₪)</span><input type="number" id="gMin" min="0" value="${g.min}" class="ltr"></label>
+      <label class="field"><span>חשבונות בנק</span><input type="number" id="gBanks" min="0" value="${g.banks}" class="ltr"></label>
+      <label class="field"><span>כרטיסי אשראי</span><input type="number" id="gCards" min="0" value="${g.cards}" class="ltr"></label>
+      <button class="btn primary" data-act="goal-save" type="button">שמור</button>
+    </div></details></div>`
+  ].join('');
+}
+function goalExport(){
+  if (!window.XLSX){ toast(errText({ code: 'no_xlsx' })); return; }
+  const G = goalData();
+  const row = l => [l.acc, fmtDateLong(l.t.date), l.t.merchant || '', l.t.desc, l.t.dir === 'in' ? l.t.amount : -l.t.amount, GOAL_ST[l.st][0], reasonOf(l.t)];
+  const head = ['חשבון', 'תאריך', 'בית עסק', 'תיאור', 'סכום ₪', 'מצב', 'הערה'];
+  const wb = XLSX.utils.book_new();
+  const add = (name, aoa) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [26, 11, 22, 32, 12, 18, 30].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, name); };
+  const sort = list => [...list].sort((a, b) => a.acc.localeCompare(b.acc, 'he') || a.t.date.localeCompare(b.t.date));
+  add('פתוחות', [head, ...sort(G.open).map(row)]);
+  if (G.auto.length) add('ממתינות לאישור', [head, ...sort(G.auto).map(row)]);
+  add('מפת כיסוי', [['חשבון', ...G.months.map(monthName)], ...G.accs.map(a => [a.name, ...G.months.map(m => { const c = G.cells.get(a.name + '|' + m); return !c ? 'חסר דף' : !c.lines ? '—' : c.closed === c.lines ? 'סגור' : `${c.lines - c.closed} פתוחות`; })])]);
+  wb.Workbook = { Views: [{ RTL: true }] };
+  XLSX.writeFile(wb, `יעד-100-${todayISO()}.xlsx`);
+}
+
 /* מצב החיבורים: נקודה ליד עיגול המשתמש. הפירוט המלא בחלון ההגדרות, ובתחתית הדף מופיעות רק תקלות */
 function capsItems(){
   if (!CAP.me) return [];
@@ -1794,7 +1886,7 @@ async function driveBackfill(){
   else toast(fatal ? errText(fatal) : `${ok} חשבוניות הועתקו ל-Google Drive${failed ? `. ${failed} לא הצליחו, למשל כי הקובץ כבר לא נמצא במייל` : ''}.`, 7000);
 }
 function syncInputs(){ const p = period(); $('#pFrom').value = p.from; $('#pTo').value = p.to; $('#gq').value = S.settings.gmailQuery || DEFAULT_QUERY; }
-const TABS = ['board','income','expense','vat','recurring','donations','review','report','ask'];
+const TABS = ['board','goal','income','expense','vat','recurring','donations','review','report','ask'];
 function switchTab(tab){
   UI.tab = tab;
   document.body.dataset.tab = tab;
@@ -1986,7 +2078,7 @@ document.addEventListener('click', e => {
     case 'logout': logout(); break;
     case 'clear-demo': clearDemo(); rederive(); renderAll(); break;
     case 'stop': jobs[el.dataset.job]?.ctl?.abort(); break;
-    case 'more': if (el.dataset.what === 'flow') UI.flowLimit += 200; if (el.dataset.what === 'tx') UI.txLimit += 150; if (el.dataset.what === 'mail') UI.mailLimit += 150; if (el.dataset.what === 'doc') UI.docLimit += 150; renderAll(); break;
+    case 'more': if (el.dataset.what === 'goal') UI.goalLimit += 200; if (el.dataset.what === 'flow') UI.flowLimit += 200; if (el.dataset.what === 'tx') UI.txLimit += 150; if (el.dataset.what === 'mail') UI.mailLimit += 150; if (el.dataset.what === 'doc') UI.docLimit += 150; renderAll(); break;
     case 'goto': {
       const go = el.dataset.go;
       if (go === 'complete'){ switchTab('board'); UI.txf = 'complete'; $$('[data-txf]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.txf === 'complete'))); renderBank(); break; }
@@ -2072,6 +2164,25 @@ document.addEventListener('click', e => {
     case 'export': exportXlsx(); break;
     case 'pdf': window.print(); break;
     case 'vat-export': vatExport(); break;
+    case 'goal-export': goalExport(); break;
+    case 'goal-cell': {
+      UI.goalF = el.dataset.acc || el.dataset.ym ? { acc: el.dataset.acc, ym: el.dataset.ym } : null; UI.goalLimit = 200;
+      renderGoal(); if (UI.goalF) setTimeout(() => $('#goal-open')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 30);
+      break;
+    }
+    case 'goal-approve-auto': {
+      e.preventDefault();
+      const G = goalData();
+      for (const l of G.auto) S.overrides[l.t.id] = { needsDoc: 'no' };
+      markDirty('overrides'); rederive(); renderAll(); toast(`${G.auto.length} שורות אושרו כלא צריכות מסמך.`);
+      break;
+    }
+    case 'goal-save': {
+      const n = (id, d) => { const v = parseInt($(id).value, 10); return isFinite(v) && v >= 0 ? v : d; };
+      S.settings.goal = { from: $('#gFrom').value || GOAL_DEF.from, min: n('#gMin', GOAL_DEF.min), banks: n('#gBanks', GOAL_DEF.banks), cards: n('#gCards', GOAL_DEF.cards) };
+      markDirty('settings'); renderGoal(); toast('הגדרות היעד נשמרו.');
+      break;
+    }
     case 'vat-mybiz': {
       const v = el.dataset.v; if (!v) break;
       if (!bizList().some(b => b === v)) S.settings.bizNames = [...bizList(), v].join(', ');

@@ -495,3 +495,25 @@ details > summary.card-h::-webkit-details-marker{display:none}
 .note.warnn .hint-row{display:inline-flex;align-items:center;gap:8px;margin:6px 0 0 14px}
 .tile.warn .v{color:var(--warn)}
 @media (max-width:900px){ .vat-heroes{grid-template-columns:1fr} }
+
+/* ---------- יעד 100% ---------- */
+.hero.goal .hero-v{font-size:56px}
+.meter.big{height:12px;margin:10px 0 8px;background:var(--accent-soft)}
+.hero.goal.in .meter.big i{background:var(--ok)}
+.ftiles.goal-tiles .v{font-size:26px}
+.tile.warn .v{color:var(--warn)}
+table.goal-t{border-collapse:separate;border-spacing:4px;font-size:13px}
+table.goal-t th{white-space:nowrap;font-size:12.5px;text-align:center;padding:6px 8px;background:transparent}
+table.goal-t th[scope=row]{text-align:start;font-weight:600;color:var(--ink);max-width:260px;overflow:hidden;text-overflow:ellipsis}
+table.goal-t td.gc{text-align:center;padding:0;border:0;border-radius:8px;min-width:74px;height:40px;font-size:12.5px;font-weight:600}
+table.goal-t td.gc button{all:unset;display:block;width:100%;height:40px;line-height:40px;cursor:pointer;border-radius:8px}
+table.goal-t td.gc button:focus-visible{outline:2px solid var(--accent)}
+table.goal-t td.done{background:var(--ok-soft);color:var(--ok)}
+table.goal-t td.mid{background:var(--warn-soft);color:var(--warn)}
+table.goal-t td.low{background:var(--bad-soft);color:var(--bad)}
+table.goal-t td.miss{background:repeating-linear-gradient(45deg,var(--bad-soft),var(--bad-soft) 6px,var(--surface) 6px,var(--surface) 12px);color:var(--bad);line-height:40px}
+table.goal-t td.none{background:var(--paper);color:var(--faint);line-height:40px}
+table.goal-t td.sel{box-shadow:0 0 0 2px var(--accent) inset}
+.goal-set{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px 18px}
+.goal-set .field{min-width:150px}
+.card details > summary .actions{margin-inline-start:auto}
