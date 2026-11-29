@@ -226,6 +226,9 @@ async function init(){
   if (dirty.size) flush();
   syncInputs(); rederive(); renderAll();
   if (back) openSettings();
+  setTimeout(maybeAutoScan, 4000);
+  setInterval(maybeAutoScan, 10 * 60e3);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeAutoScan(); });
 }
 // מאיזה חודש מתחילים לשלוח: עד ה-10 בחודש כולל, כבר הדוח על החודש הקודם. אחרי ה-10, הדוח על החודש הנוכחי (יישלח בחודש הבא)
 function reportSince(){
@@ -376,7 +379,8 @@ function addDocs(res, ctx){
 }
 
 /* ============================== סריקת Gmail ============================== */
-async function scanGmail(force = false){
+async function scanGmail(force = false, opts = {}){
+  const auto = !!opts.auto;
   if (jobs.mail) return;
   setNote('mail', null);
   if (!CAP.me){ setNote('mail', 'info', 'הדף עדיין נטען. נסה שוב בעוד רגע.'); return; }
@@ -386,9 +390,9 @@ async function scanGmail(force = false){
   const ctl = new AbortController();
   jobs.mail = { label: 'מחפש מיילים עם חשבוניות…', done: 0, total: 0, ctl };
   renderJobs();
-  const p = period();
-  // חשבוניות מגיעות לפעמים לפני החיוב או עד חודש אחריו, לכן מרחיבים את חלון החיפוש
-  const after = addDays(p.from, -10), beforeRaw = addDays(p.to, 32), cap = addDays(todayISO(), 1);
+  const p = opts.range || period();
+  // חשבוניות מגיעות לפעמים לפני החיוב או עד חודש אחריו, לכן מרחיבים את חלון החיפוש (בסריקה האוטומטית: רק המיילים החדשים)
+  const after = addDays(p.from, opts.range ? 0 : -10), beforeRaw = opts.range ? addDays(p.to, 1) : addDays(p.to, 32), cap = addDays(todayISO(), 1);
   const q = `${S.settings.gmailQuery.trim() || DEFAULT_QUERY} after:${after.replace(/-/g, '/')} before:${(beforeRaw < cap ? beforeRaw : cap).replace(/-/g, '/')}`;
   const seen = new Set(force ? [] : S.emails.filter(e => e.status !== 'error').map(e => e.id));
   let threads = [], token = null, fatal = null, newDocs = 0, errors = 0;
@@ -433,10 +437,13 @@ async function scanGmail(force = false){
   markDirty('emails', 'docs', 'threads');
   localMatch();
   rederive(); renderAll();
-  const summary = `${done} שרשורים נקראו, ${newDocs} מסמכים חדשים${newDocs ? ' (ממתינים לאישור)' : ''}${errors ? `, ${errors} מיילים לא נקראו` : ''}.`;
-  if (fatal?.code === 'cancelled') setNote('mail', 'info', `הסריקה הופסקה. ${summary} לחיצה על "סרוק" תמשיך מאותה נקודה.`);
+  const summary = `${done} שרשורים נקראו, ${newDocs} מסמכים חדשים${errors ? `, ${errors} מיילים לא נקראו` : ''}.`;
+  if (!fatal){ S.settings.lastScanAt = Date.now(); markDirty('settings'); renderMail(); }
+  if (auto && !fatal && !newDocs && !errors){ driveWarn(); return; } // סריקה אוטומטית בלי חדשות: לא מציגים כלום
+  if (auto && !fatal) setNote('mail', 'okn', `סריקה אוטומטית: ${newDocs ? `נמצאו ${newDocs} מסמכים חדשים.` : ''}${errors ? ` ${errors} מיילים לא נקראו.` : ''}`);
+  else if (fatal?.code === 'cancelled') setNote('mail', 'info', `הסריקה הופסקה. ${summary} לחיצה על "סרוק" תמשיך מאותה נקודה.`);
   else if (fatal) setNote('mail', 'err', `${errText(fatal)} ${done ? summary : ''}`);
-  else setNote('mail', 'okn', work.length ? `הסריקה הסתיימה: ${summary}` : 'אין מיילים חדשים בתקופה הזו. אפשר להרחיב את התקופה או לשנות את מילות החיפוש.');
+  else if (!auto) setNote('mail', 'okn', work.length ? `הסריקה הסתיימה: ${summary}` : 'אין מיילים חדשים בתקופה הזו. אפשר להרחיב את התקופה או לשנות את מילות החיפוש.');
   driveWarn();
 }
 // אם השמירה ב-Drive נכשלה באמצע עבודה, מודיעים פעם אחת בסוף
@@ -445,6 +452,22 @@ function driveWarn(){
   if (!e) return;
   if (e === 'no_drive_scope' || e === 'needs_reauth'){ if (CAP.drive) CAP.drive.canWrite = false; renderCaps(); }
   toast(e === 'no_drive_scope' || e === 'drive_api_disabled' ? errText({ code: e }) : 'חלק מהקבצים לא נשמרו ב-Google Drive. החשבוניות עצמן נקראו ונשמרו באתר.', 7000);
+}
+// סריקה אוטומטית: כשהאתר נפתח, ואחר כך כל שעתיים כל עוד הוא פתוח. רק מיילים חדשים מאז הסריקה האחרונה
+const AUTO_SCAN_EVERY = 2 * 3600e3;
+function maybeAutoScan(){
+  if (!CAP.me || S.settings.autoScan === false || CAP.gmail !== 'ok' || !CAP.ai || jobs.mail || document.hidden) return;
+  const last = S.settings.lastScanAt || 0;
+  if (Date.now() - last < AUTO_SCAN_EVERY) return;
+  const today = todayISO();
+  const from = last ? new Date(last - 3 * 864e5).toISOString().slice(0, 10) : addDays(today, -30);
+  scanGmail(false, { auto: true, range: { from, to: today } });
+}
+function scanInfoText(){
+  const last = S.settings.lastScanAt;
+  const when = last ? (() => { const d = new Date(last); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; })() : '';
+  if (S.settings.autoScan === false) return `סריקה אוטומטית כבויה${when ? ` · נסרק לאחרונה ${when}` : ''}`;
+  return `נסרק אוטומטית כל שעתיים כשהאתר פתוח${when ? ` · לאחרונה ${when}` : ''}`;
 }
 function emailRecord(m, status, docIds, note){
   return { id: m.id, threadId: m.threadId, date: (m.date || '').slice(0, 10) || null, from: m.from || m.fromEmail || '', fromEmail: m.fromEmail || '', subject: m.subject || '(ללא נושא)', viewUrl: m.viewUrl || null, status, docIds, note: note || '' };
@@ -893,6 +916,7 @@ function dateScore(t, d){
 const docSide = d => d.dir === 'income' ? 'in' : d.docType === 'credit_note' ? 'in' : 'out';
 const needOf = t => S.overrides[t.id]?.needsDoc || t.needsDoc || null;
 function localMatch(){
+  applyBizDir(); autoApproveIncome();
   S.links = S.links.filter(l => l.by !== 'auto');
   const rej = new Set(S.rejects);
   const used = new Set(S.links.map(l => l.d));
@@ -1057,8 +1081,14 @@ function applyBizDir(){
   for (const d of S.docs) if (d.dir !== 'income' && !d.dirSet && isMyBiz(d.vendor)){ d.dir = 'income'; changed = true; }
   if (changed) markDirty('docs');
 }
+// חשבונית שהעסק שלך הוציא (הכנסה) לא צריכה את האישור שלך: היא מאושרת מיד. רק הוצאות ממתינות לאישור
+function autoApproveIncome(){
+  let changed = false;
+  for (const d of S.docs) if (d.review === 'pending' && d.dir === 'income'){ d.review = 'approved'; d.autoApproved = true; delete UI.rvDraft[d.id]; changed = true; }
+  if (changed) markDirty('docs');
+}
 function rederive(){
-  applyBizDir();
+  applyBizDir(); autoApproveIncome();
   const docById = new Map(S.docs.filter(isApproved).map(d => [d.id, d]));
   const txById = new Map(S.tx.map(t => [t.id, t]));
   S.links = S.links.filter(l => docById.has(l.d) && txById.has(l.t));
@@ -1169,6 +1199,7 @@ function renderBank(){
 }
 const MAIL_ST = { doc: ['נמצא מסמך','ok'], link: ['קישור בלבד','warn'], irrelevant: ['לא רלוונטי','muted'], error: ['שגיאה','bad'] };
 function renderMail(){
+  const si = $('#scanInfo'); if (si) si.textContent = CAP.me ? scanInfoText() : '';
   const p = period();
   let list = S.emails.filter(e => !e.date || inPeriod(e.date, { from: addDays(p.from, -45), to: addDays(p.to, 45) }));
   const all = list.length;
@@ -1260,8 +1291,8 @@ function renderReview(){
   const list = S.docs.filter(d => d.review === 'pending').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const cnt = $('#reviewCnt'); cnt.textContent = list.length || ''; cnt.classList.toggle('hidden', !list.length);
   const el = $('#tab-review');
-  if (!list.length){ el.innerHTML = `<div class="card"><div class="empty"><b>אין מסמכים שממתינים לאישור</b><br>חשבוניות וקבלות שיימצאו במייל או שתעלה יופיעו כאן לבדיקה, לפני שהן נכנסות להתאמה.</div></div>`; return; }
-  el.innerHTML = `<div class="card"><div class="card-h"><h2>ממתינות לאישור</h2><span class="meta">${list.length} מסמכים. בדוק את מה שה-AI קרא, תקן אם צריך ואשר. רק מסמך מאושר נכנס להתאמה ולדוח.</span><div class="actions"><button class="btn" data-act="rv-approve-all" type="button">אשר הכל (${list.length})</button></div></div></div>`
+  if (!list.length){ el.innerHTML = `<div class="card"><div class="empty"><b>אין מסמכים שממתינים לאישור</b><br>חשבוניות וקבלות של ספקים שיימצאו במייל או שתעלה יופיעו כאן לבדיקה, לפני שהן נכנסות להתאמה. חשבוניות שהעסק שלך הוציא מאושרות אוטומטית.</div></div>`; return; }
+  el.innerHTML = `<div class="card"><div class="card-h"><h2>ממתינות לאישור</h2><span class="meta">${list.length} מסמכי הוצאה. בדוק את מה שה-AI קרא, תקן אם צריך ואשר. רק מסמך מאושר נכנס להתאמה ולדוח. חשבוניות שהעסק שלך הוציא מאושרות אוטומטית.</span><div class="actions"><button class="btn" data-act="rv-approve-all" type="button">אשר הכל (${list.length})</button></div></div></div>`
     + `<datalist id="catList">${categoryList().map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>`
     + list.map(reviewCard).join('');
 }
@@ -1614,13 +1645,15 @@ const goalCfg = () => ({ ...GOAL_DEF, ...(S.settings.goal || {}) });
 const accKey = t => str(srcOf(t)?.label || 'חשבון לא ידוע');
 const GOAL_ST = {
   matched: ['מותאם למסמך', 'ok'], card: ['פירוט בדף האשראי', 'ok'], manual: ['אושר: לא צריך מסמך', 'ok'],
-  auto: ['ה-AI: לא צריך מסמך', 'check'], open: ['פתוח', 'bad']
+  inauto: ['הכנסה שלא צריכה קבלה', 'ok'], auto: ['ה-AI: לא צריך מסמך', 'check'], open: ['פתוח', 'bad']
 };
 function goalState(t, hasCredit){
   if (t._docs.length) return 'matched';
   if (hasCredit && isCardBill(t)) return 'card';
   const ov = S.overrides[t.id]?.needsDoc;
   if (ov === 'no') return 'manual';
+  // הכנסה שלפי ה-AI לא צריכה קבלה (העברה בין חשבונות, החזר וכו') נסגרת בלי אישור. רק הוצאות ממתינות לאישור
+  if (ov !== 'yes' && t.dir === 'in' && t.needsDoc === 'no') return 'inauto';
   if (ov !== 'yes' && t.needsDoc === 'no' && !t.ruleBased && !t._rec && !t._don) return 'auto';
   return 'open';
 }
@@ -1669,10 +1702,10 @@ function renderGoal(){
       <div class="tile static${banksOk ? ' ok' : ' bad'}"><div class="k">חשבונות בנק שהועלו</div><div class="v">${G.banks} מתוך ${g.banks}</div><div class="s">${banksOk ? 'כל החשבונות הועלו' : 'חסרים דפים של חשבון בנק'}</div></div>
       <div class="tile static${cardsOk ? ' ok' : ' bad'}"><div class="k">כרטיסי אשראי שהועלו</div><div class="v">${G.cards} מתוך ${g.cards}</div><div class="s">${cardsOk ? 'כל הכרטיסים הועלו' : 'חסרים דפים של כרטיס אשראי'}</div></div>
       <div class="tile static${G.open.length ? ' bad' : ' ok'}"><div class="k">פתוחות: חסר מסמך</div><div class="v num">${G.open.length.toLocaleString('he-IL')}</div><div class="s">${G.open.length ? esc(fmtMoney(G.open.reduce((a, l) => a + l.t.amount, 0))) + ' בלי חשבונית או קבלה' : 'אין'}</div></div>
-      <div class="tile static${G.auto.length ? ' warn' : ' zero'}"><div class="k">ממתינות לאישור שלכם</div><div class="v num">${G.auto.length.toLocaleString('he-IL')}</div><div class="s">ה-AI אומר שלא צריך מסמך: העברות, עמלות, מיסים</div></div>
+      <div class="tile static${G.auto.length ? ' warn' : ' zero'}"><div class="k">ממתינות לאישור שלכם</div><div class="v num">${G.auto.length.toLocaleString('he-IL')}</div><div class="s">הוצאות שה-AI אומר שלא צריכות מסמך: העברות, עמלות, מיסים</div></div>
     </div>`,
     `<div class="card"><div class="card-h"><h2>מפת הכיסוי</h2><span class="meta">לכל חשבון ולכל חודש: ✓ הכל סגור, מספר = שורות פתוחות, "חסר דף" = לא הועלו תנועות. לחץ על משבצת כדי לראות את השורות שלה</span></div><div class="card-b">${grid}</div></div>`,
-    G.auto.length ? `<div class="card"><details><summary class="card-h" style="cursor:pointer"><h2>ממתינות לאישור: לפי ה-AI לא צריך מסמך</h2><span class="meta">${G.auto.length} שורות. עברו עליהן ואשרו. רק שורה שאדם אישר נחשבת סגורה</span><div class="actions"><button class="btn small primary" data-act="goal-approve-auto" type="button">אשר את כל ${G.auto.length}</button></div></summary><div class="card-b">${txTable([...G.auto].sort((a, b) => b.t.date.localeCompare(a.t.date)).slice(0, 300).map(l => l.t))}</div></details></div>` : '',
+    G.auto.length ? `<div class="card"><details><summary class="card-h" style="cursor:pointer"><h2>הוצאות שממתינות לאישור: לפי ה-AI לא צריך מסמך</h2><span class="meta">${G.auto.length} שורות. עברו עליהן ואשרו. רק שורה שאדם אישר נחשבת סגורה</span><div class="actions"><button class="btn small primary" data-act="goal-approve-auto" type="button">אשר את כל ${G.auto.length}</button></div></summary><div class="card-b">${txTable([...G.auto].sort((a, b) => b.t.date.localeCompare(a.t.date)).slice(0, 300).map(l => l.t))}</div></details></div>` : '',
     `<div class="card" id="goal-open"><div class="card-h"><h2>שורות פתוחות${f ? `: ${esc(f.acc)} · ${esc(monthName(f.ym))}` : ''}</h2><span class="meta">${openList.length.toLocaleString('he-IL')} שורות · ${esc(fmtMoney(sumOpen))}. לכל שורה: קשר מסמך, או "לא נדרש" אם באמת אין צורך</span><div class="actions">${f ? '<button class="btn small" data-act="goal-cell" data-acc="" data-ym="" type="button">הצג הכל</button>' : ''}<button class="btn small" data-act="goal-export" type="button">ייצוא לאקסל</button></div></div><div class="card-b">${shown.length ? txTable(shown) + (openList.length > shown.length ? `<button class="more" data-act="more" data-what="goal" type="button">הצג עוד ${Math.min(200, openList.length - shown.length)} מתוך ${openList.length - shown.length} שנותרו</button>` : '') : '<div class="empty">אין שורות פתוחות כאן.</div>'}</div></div>`,
     `<div class="card"><details><summary class="card-h" style="cursor:pointer"><h2>הגדרות היעד</h2><span class="meta">מתאריך ${fmtDateLong(g.from)} · מ-${g.min} ₪ · ${g.banks} חשבונות בנק · ${g.cards} כרטיסי אשראי</span></summary><div class="card-b goal-set">
       <label class="field"><span>מתאריך</span><input type="date" id="gFrom" value="${g.from}"></label>
@@ -1790,6 +1823,7 @@ function openSettings(){
     ${CAP.me ? reportSettingsHtml() + driveSettingsHtml() : ''}
     <div class="field"><label for="setBiz">שמות העסק והבעלים, מופרדים בפסיק. כך Claude מזהה חשבוניות שאתה הוצאת ללקוחות.</label><input type="text" id="setBiz" value="${esc(s.bizNames)}" placeholder="לדוגמה: שטיינברג שמאות מקרקעין, שלום שטיינברג"></div>
     <div class="field"><label for="setMode">מצב AI</label><select id="setMode"><option value="fast" ${s.aiMode !== 'precise' ? 'selected' : ''}>מהיר וזול: מתאים לרוב החשבוניות</option><option value="precise" ${s.aiMode === 'precise' ? 'selected' : ''}>מדויק: מודל חזק יותר. איטי ויקר יותר</option></select></div>
+    <label class="chk"><input type="checkbox" id="setAuto" ${s.autoScan !== false ? 'checked' : ''}> סרוק את המייל אוטומטית, כל שעתיים כשהאתר פתוח</label>
     <div class="field"><label for="setMax">מספר שרשורי מייל מקסימלי בכל סריקה</label><input type="number" id="setMax" min="10" max="2000" value="${s.maxThreads}" style="direction:ltr;max-width:140px"></div>
     <div class="note info" style="margin:0">החיבור לבנק נעשה דרך קובץ שאתה מוריד מאתר הבנק. האתר לא מבקש ולא שומר סיסמאות לבנק.</div>
     <div style="border-top:1px solid var(--line);padding-top:12px"><button class="btn danger" data-act="wipe" type="button">מחק את כל הנתונים</button> <span class="muted" style="font-size:12.5px">תנועות, מיילים שנסרקו, מסמכים והתאמות</span></div>`,
@@ -2195,6 +2229,7 @@ document.addEventListener('click', e => {
     case 'save-settings': {
       S.settings.bizNames = $('#setBiz').value.trim(); S.settings.aiMode = $('#setMode').value;
       S.settings.maxThreads = Math.max(10, Math.min(2000, parseInt($('#setMax').value) || 300));
+      if ($('#setAuto')) S.settings.autoScan = $('#setAuto').checked;
       const rep = $('#setReport'), drv = $('#setDrive');
       const turnOn = !!rep?.checked && S.settings.monthlyReport !== true;
       if (rep){ S.settings.monthlyReport = rep.checked; if (turnOn) S.settings.monthlyReportSince = reportSince(); }
@@ -2210,7 +2245,7 @@ document.addEventListener('click', e => {
         saveChain.then(() => { location.href = `/auth/login?add=${need.join(',')}&hint=${encodeURIComponent(CAP.me.email)}`; });
         break;
       }
-      closeModal(); renderCaps(); toast(turnOn ? `נשמר. דוח החוסרים יישלח אליך ב-${nextReport()?.date || '10 לחודש'}.` : 'ההגדרות נשמרו.'); break;
+      closeModal(); renderCaps(); renderMail(); toast(turnOn ? `נשמר. דוח החוסרים יישלח אליך ב-${nextReport()?.date || '10 לחודש'}.` : 'ההגדרות נשמרו.'); break;
     }
     case 'report-send-now': {
       const ym = el.dataset.month;
