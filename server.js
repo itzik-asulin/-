@@ -10,6 +10,7 @@ import * as google from './lib/google.js';
 import { claude, parseJson, modelFor } from './lib/claude.js';
 import { extractFromEmail, extractFromFile, saveEmailAttachment } from './lib/extract.js';
 import * as drive from './lib/drive.js';
+import * as pdfsplit from './lib/pdfsplit.js';
 import * as monthly from './lib/monthly.js';
 import { israelToday, prevMonth, monthOf, isMonth } from './lib/report.js';
 
@@ -175,6 +176,11 @@ api.post('/gmail/extract', wrap(async (req, res) => {
 api.post('/extract-file', wrap(async (req, res) => {
   const { name, mime, data, bizNames, precise } = req.body || {};
   if (typeof data !== 'string' || !data) return res.status(400).json({ error: 'no_file' });
+  // PDF ארוך עם הרבה מסמכים (למשל דוח הוצאות ממורנינג): מפצלים לעמודים, והאתר ישלח כל עמוד בנפרד
+  if (/pdf/i.test(String(mime || '')) || /\.pdf$/i.test(String(name || ''))){
+    const sp = await pdfsplit.prepare(req.user.email, String(name || 'file.pdf'), data);
+    if (sp) return res.json({ split: true, ...sp });
+  }
   res.json(await extractFromFile({ email: req.user.email, name: String(name || 'file'), mime: String(mime || ''), data, bizNames: String(bizNames || ''), precise: !!precise, drive: req.body?.drive === true }));
 }));
 
@@ -193,6 +199,17 @@ api.post('/drive/backfill', wrap(async (req, res) => {
     }
   }
   res.json({ results: out });
+}));
+
+api.post('/pdf/page', wrap(async (req, res) => {
+  const { id, page, bizNames, precise } = req.body || {};
+  res.json(await pdfsplit.page(req.user.email, { id, page, bizNames: String(bizNames || ''), precise: !!precise }));
+}));
+
+api.post('/pdf/finish', wrap(async (req, res) => {
+  const { id, drive: useDrive, docs } = req.body || {};
+  const ok = useDrive === true && await google.canDrive(req.user.email);
+  res.json(await pdfsplit.finish(req.user.email, { id, drive: ok, docs }));
 }));
 
 api.post('/drive/trash', wrap(async (req, res) => {
