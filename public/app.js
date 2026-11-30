@@ -141,6 +141,7 @@ function errText(e){
     case 'bad_month': return 'החודש שנבחר לא תקין.';
     case 'no_drive_scope': return 'עוד לא אישרת ל-Google שהאתר ישמור קבצים ב-Drive. סמן בהגדרות את "שמירה ב-Google Drive" ולחץ "שמור".';
     case 'no_attachment': return 'הקובץ כבר לא נמצא במייל.';
+    case 'split_expired': return 'הקריאה של הקובץ הארוך נקטעה (השרת הופעל מחדש). העלה את הקובץ שוב.';
     case 'drive_api_disabled': return 'השמירה ב-Drive עוד לא הופעלה ב-Google Cloud. (למנהל: בפרויקט ב-console.cloud.google.com צריך להפעיל את Google Drive API)';
     case 'read_failed': return 'הדפדפן לא הצליח לקרוא את הקובץ מהמחשב. אם גררת אותו מתוך קובץ ZIP פתוח, גרור את קובץ ה-ZIP עצמו, או חלץ אותו קודם (קליק ימני ← "חלץ הכל").';
     case 'ai_error': return `ה-AI החזיר שגיאה. נסה שוב בעוד רגע.${e.message ? ` (פרטים: ${String(e.message).slice(0, 140)})` : ''}`;
@@ -524,6 +525,44 @@ async function unzipDocs(file){
   return out;
 }
 const isZip = f => /\.zip$/i.test(f.name) || /zip/i.test(f.type);
+async function importSplitPdf(f, info, ctl){
+  const label = jobs.doc.label;
+  jobs.doc.label = `מפרק את ${f.name} לפי עמודים (${info.pages} עמודים)`;
+  jobs.doc.total += info.pages; renderJobs();
+  const found = [];
+  let added = 0, pageFails = 0;
+  await pool([...Array(info.pages).keys()], 3, ctl, async i => {
+    try {
+      const r = await api('/pdf/page', { method: 'POST', signal: ctl.signal, body: { id: info.id, page: i, bizNames: S.settings.bizNames, precise: S.settings.aiMode === 'precise' } });
+      if (r.kind === 'document'){
+        const before = new Set(S.docs.map(x => x.id));
+        const docs = addDocs(r.result, { origin: 'upload', fileName: `${f.name} · עמוד ${i + 1}`, key: `${f.name}${f.size}${f.lastModified}#${i}` });
+        for (const d of docs){
+          if (before.has(d.id)) continue; // מסמך שכבר היה באתר: לא נוגעים בו
+          d.fileName = `${f.name} · עמוד ${i + 1}`;
+          if (!found.some(x => x.key === d.id)) found.push({ key: d.id, page: i, doc: { date: d.date, vendor: d.vendor, amount: d.amount, dir: d.dir } });
+        }
+        added += docs.length;
+      }
+    } catch (e){
+      if (isFatal(e) || e?.code === 'split_expired') throw e;
+      pageFails++;
+    }
+    jobs.doc.done++; renderJobs();
+    if (jobs.doc.done % 6 === 0){ markDirty('docs'); renderReview(); }
+  });
+  // כל מסמך נשמר ב-Drive כקובץ משלו (עם עמודי ההמשך שלו)
+  if (found.length){
+    jobs.doc.label = 'שומר את המסמכים'; renderJobs();
+    try {
+      const fin = await api('/pdf/finish', { method: 'POST', signal: ctl.signal, body: { id: info.id, drive: driveOn(), docs: found } });
+      for (const [k, v] of Object.entries(fin.files || {})){ const d = S.docs.find(x => x.id === k); if (d && v?.id){ d.fileId = v.id; d.fileUrl = v.url; } }
+      if (fin.driveError) UI.driveErr = fin.driveError;
+    } catch (e){ if (isFatal(e)) throw e; }
+  }
+  jobs.doc.label = label;
+  return { added, pageFails };
+}
 async function importDocFiles(files){
   if (jobs.doc) return;
   setNote('doc', null);
@@ -540,11 +579,11 @@ async function importDocFiles(files){
   const ctl = new AbortController();
   jobs.doc = { label: 'Claude קורא את המסמכים', done: 0, total: list.length, ctl }; renderJobs();
   let added = 0, fatal = null;
-  const fails = [], notDoc = [];
+  const fails = [], notDoc = [], partial = [];
   for (const f of list){
     if (ctl.signal.aborted) break;
     try {
-      if (f.size > 25 * 1024 * 1024) throw { code: 'too_big' };
+      if (f.size > 30 * 1024 * 1024) throw { code: 'too_big' };
       if (!f.size) throw { code: 'read_failed' };
       let data;
       try { data = await fileToB64(f); } catch { throw { code: 'read_failed' }; }
@@ -557,13 +596,21 @@ async function importDocFiles(files){
         if (e?.code === 'offline' || e?.code === 'server_error' || e?.status >= 500){ await new Promise(res => setTimeout(res, 4000)); r = await api('/extract-file', { method: 'POST', signal: ctl.signal, body }); }
         else throw e;
       }
+      if (r.split){
+        // PDF ארוך עם הרבה מסמכים: השרת פיצל אותו, וכל עמוד נקרא בנפרד
+        const sp = await importSplitPdf(f, r, ctl);
+        added += sp.added;
+        if (sp.pageFails) partial.push(`ב-${f.name} ${sp.pageFails === 1 ? 'עמוד אחד לא נקרא' : `${sp.pageFails} עמודים לא נקראו`}. אפשר להעלות את הקובץ שוב, מה שכבר נקלט לא יוכפל.`);
+        else if (!sp.added) notDoc.push(f.name);
+        jobs.doc.done++; renderJobs(); continue;
+      }
       const docs = addDocs(r.result, { origin: 'upload', fileName: f.name, key: f.name + f.size + f.lastModified, file: r.file });
       if (r.driveError) UI.driveErr = r.driveError;
       added += docs.length;
       if (!docs.length) notDoc.push(f.name);
     } catch (e){
       if (isFatal(e)){ fatal = e; break; }
-      fails.push({ name: f.name, msg: e?.code === 'too_big' ? 'הקובץ גדול מ-25MB' : e?.code === 'bad_file' ? 'אפשר להעלות רק PDF או תמונה' : errText(e) });
+      fails.push({ name: f.name, msg: e?.code === 'too_big' ? 'הקובץ גדול מ-30MB. במורנינג אפשר להפיק את הדוח לתקופה קצרה יותר' : e?.code === 'bad_file' ? 'אפשר להעלות רק PDF או תמונה' : errText(e) });
     }
     jobs.doc.done++; renderJobs();
     if (added && jobs.doc.done % 5 === 0){ markDirty('docs'); renderReview(); }
@@ -580,6 +627,7 @@ async function importDocFiles(files){
   }
   if (notDoc.length) parts.push(`${notDoc.length === 1 ? `ב-${notDoc[0]}` : `ב-${notDoc.length} קבצים`} לא זוהתה חשבונית או קבלה.`);
   if (zipErr.length) parts.push(zipErr.join(' · '));
+  parts.push(...partial);
   setNote('doc', fatal || (fails.length && !added) ? 'err' : 'okn', parts.join(' ') || 'לא נוספו מסמכים.');
   if (added && !fatal) switchTab('review');
   driveWarn();
