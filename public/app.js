@@ -1447,6 +1447,7 @@ function renderFlows(){
   const chk = inc.filter(t => t._status === 'check' || t._status === 'pending');
   const noNeed = inc.filter(t => t._status === 'not_needed');
   $('#tab-income').innerHTML = [
+    incBar(),
     hero('in', 'הכנסות לחשבון הבנק', inc, f.p, ['זיכוי אחד לחשבון', 'זיכויים והעברות לחשבון']),
     noData,
     `<div class="ftiles">${ftile('ok', 'עם קבלה שהוצאת', withRec)}${ftile('bad', 'בלי קבלה', noRec, noRec.length ? 'כדאי להוציא קבלה ללקוח' : 'אין')}${ftile('check', 'לבדיקה שלך', chk)}${ftile('', 'לא דורש קבלה', noNeed, 'העברות בין חשבונות, החזרים וכדומה')}</div>`,
@@ -1480,6 +1481,113 @@ function renderFlows(){
     })() : '',
     flowList('כל ההוצאות', exp)
   ].join('');
+}
+
+/* דוח התאמת הכנסות לחודש: הכסף שנכנס לחשבונות הבנק מול החשבוניות והקבלות שהעסק הוציא */
+const INV_T = new Set(['tax_invoice', 'tax_invoice_receipt', 'deal_invoice', 'other']);
+const REC_T = new Set(['receipt', 'payment_confirmation']);
+const custOf = d => d.customer || d.desc || d.vendor || '';
+const docLabel = d => `${DOC_TYPES[d.docType] || 'מסמך'}${d.number ? ' ' + d.number : ''}`;
+function incMonths(){
+  const cur = todayISO().slice(0, 7), set = new Set();
+  for (const t of S.tx) if (t.dir === 'in' && kindOf(t) === 'bank' && t.date) set.add(t.date.slice(0, 7));
+  for (const d of S.docs) if (d.dir === 'income' && d.date) set.add(d.date.slice(0, 7));
+  const list = [...set].filter(m => m <= cur).sort().reverse();
+  return list.length ? list : [cur];
+}
+function incDefaultMonth(months){
+  // אם בפס העליון נבחר חודש אחד, הוא נבחר גם כאן. אחרת החודש הקודם, שבדרך כלל הוא החודש שסוגרים
+  const p = period(), ym = p.from.slice(0, 7);
+  if (p.from === ym + '-01' && p.to === monthEnd(ym) && months.includes(ym)) return ym;
+  const prev = prevYm(todayISO().slice(0, 7));
+  return months.includes(prev) ? prev : months[0];
+}
+function incomeRecon(ym){
+  const p = { from: ym + '-01', to: monthEnd(ym) };
+  const byDate = (a, b) => a.date.localeCompare(b.date) || b.amount - a.amount;
+  const bank = S.tx.filter(t => t.dir === 'in' && kindOf(t) === 'bank' && inPeriod(t.date, p)).sort(byDate);
+  const matched = bank.filter(t => t._docs.length);
+  const noNeed = bank.filter(t => !t._docs.length && t._status === 'not_needed');
+  const noDoc = bank.filter(t => !t._docs.length && t._status !== 'not_needed');
+  // מסמכי הכנסה מהחודש. חשבונית וקבלה על אותו תשלום נספרות פעם אחת
+  const docs = S.docs.filter(d => d.dir === 'income' && isApproved(d) && inPeriod(d.date, p))
+    .sort((a, b) => (INV_T.has(b.docType) - INV_T.has(a.docType)) || (a.date || '').localeCompare(b.date || ''));
+  const groups = [], byTx = new Map();
+  for (const d of docs){
+    if (d._tx.length){
+      const k = d._tx.map(t => t.id).sort().join(',');
+      let g = byTx.get(k);
+      if (!g){ g = { docs: [], tx: [...d._tx].sort(byDate) }; byTx.set(k, g); groups.push(g); }
+      g.docs.push(d); continue;
+    }
+    if (REC_T.has(d.docType)){
+      const g = groups.find(g => !g.tx.length && g.docs.length === 1 && ['tax_invoice', 'deal_invoice'].includes(g.docs[0].docType) && Math.abs((g.docs[0].amount || 0) - (d.amount || 0)) < 1 && nameSim(custOf(g.docs[0]), custOf(d)) > 0.6);
+      if (g){ g.docs.push(d); continue; }
+    }
+    groups.push({ docs: [d], tx: [] });
+  }
+  const dsum = l => l.reduce((a, d) => a + (d.amount || 0), 0);
+  for (const g of groups){
+    const inv = g.docs.filter(d => INV_T.has(d.docType)), rec = g.docs.filter(d => REC_T.has(d.docType)), cn = g.docs.filter(d => d.docType === 'credit_note');
+    g.amount = (inv.length ? dsum(inv) : dsum(rec)) - dsum(cn);
+    g.date = g.docs.map(d => d.date).filter(Boolean).sort()[0] || '';
+    g.paidOut = g.tx.length && g.tx.every(t => !inPeriod(t.date, p)); // שולם בחודש אחר
+  }
+  groups.sort((a, b) => a.date.localeCompare(b.date));
+  const gsum = l => l.reduce((a, g) => a + g.amount, 0);
+  const unpaid = groups.filter(g => !g.tx.length), paid = groups.filter(g => g.tx.length), paidOther = groups.filter(g => g.paidOut);
+  return { ym, p, bank, matched, noNeed, noDoc, groups, unpaid, paid, paidOther, gsum,
+    pending: S.docs.filter(d => d.dir === 'income' && d.review === 'pending' && inPeriod(d.date, p)).length };
+}
+function incBar(){
+  const months = incMonths();
+  if (!UI.incMonth || !months.includes(UI.incMonth)) UI.incMonth = incDefaultMonth(months);
+  const r = incomeRecon(UI.incMonth);
+  const bits = [];
+  if (r.bank.length) bits.push(`${r.matched.length} מתוך ${r.bank.length} הכנסות בבנק מותאמות לחשבונית`);
+  if (r.noDoc.length) bits.push(`<b class="bad-t">${nTx(r.noDoc.length, 'הכנסה אחת', 'הכנסות')} בלי חשבונית (${esc(fmtMoney(sumAmt(r.noDoc)))})</b>`);
+  if (r.unpaid.length) bits.push(`<b class="warn-t">${r.unpaid.length === 1 ? 'חשבונית אחת' : r.unpaid.length + ' חשבוניות'} בלי תשלום בבנק (${esc(fmtMoney(r.gsum(r.unpaid)))})</b>`);
+  if (!r.bank.length && !r.groups.length) bits.push('אין הכנסות או חשבוניות בחודש הזה');
+  return `<div class="report-bar"><div class="grow"><b>דוח התאמה: הכנסות בבנק מול חשבוניות</b><div class="muted" style="font-size:12.5px">${bits.join(' · ')}</div></div><div class="actions">
+    <label class="inc-month"><span>חודש</span><select id="incMonth">${months.map(m => `<option value="${m}"${m === UI.incMonth ? ' selected' : ''}>${esc(monthName(m))}</option>`).join('')}</select></label>
+    <button class="btn small primary" data-act="inc-pdf" type="button">הורד PDF</button></div></div>`;
+}
+function incomePrintHtml(){
+  const r = incomeRecon(UI.incMonth || incDefaultMonth(incMonths())), biz = (S.settings.bizNames.split(',')[0] || '').trim();
+  const name = monthName(r.ym);
+  const acc = t => esc(srcOf(t)?.label || '');
+  const payer = t => `${esc(t.merchant || t.desc)}${t.merchant && t.desc && t.merchant !== t.desc ? `<div class="sub">${esc(t.desc)}</div>` : ''}`;
+  const docsCell = (list, ym) => list.map(d => `<div>${esc(docLabel(d))}${d.date && d.date.slice(0, 7) !== ym ? ` <span class="sub">מ-${fmtDateLong(d.date)}</span>` : ''}${d.dir === 'income' ? '' : ' <span class="sub">(מסמך מספק)</span>'}</div>`).join('');
+  const sec = (title, color, n, meta, body, empty) => `<section class="p-sec"><h2 style="border-color:${color}">${title} <span class="cnt">${n}</span></h2>${n && meta ? `<div class="meta">${meta}</div>` : ''}${n ? body : `<div class="none">${empty}</div>`}</section>`;
+  const head = cols => `<thead><tr>${cols.map(c => `<th${c[1] ? ' class="amt"' : ''}>${c[0]}</th>`).join('')}</tr></thead>`;
+  const dsum = l => l.reduce((a, d) => a + (d.amount || 0), 0);
+  const row = (label, n, sum, cls = '') => `<tr class="${cls}"><td>${label}</td><td class="num">${n}</td><td class="amt">${esc(fmtMoney(sum))}</td></tr>`;
+  const accounts = [...new Set(r.bank.map(t => srcOf(t)?.label).filter(Boolean))];
+  return `<header class="p-head"><div><div class="p-brand">Ka-Ching</div><div class="p-title">התאמת הכנסות: בנק מול חשבוניות · ${esc(name)}</div>${biz ? `<div class="p-biz">${esc(biz)}</div>` : ''}</div><div class="p-meta">תקופה: ${fmtDateLong(r.p.from)} עד ${fmtDateLong(r.p.to)}<br>הופק: ${fmtDateLong(todayISO())}${S.demo ? '<br><b>נתוני דוגמה</b>' : ''}</div></header>
+    <section class="p-sec p-summary"><h2 style="border-color:#1d3b66">סיכום</h2>
+      <table class="sumt"><thead><tr><th></th><th class="num">מספר</th><th class="amt">סכום</th></tr></thead>
+        <tbody><tr class="vrow"><td colspan="3"><b>כסף שנכנס לחשבונות הבנק</b></td></tr>
+          ${row('מותאם לחשבונית או קבלה', r.matched.length, sumAmt(r.matched), 'ok')}
+          ${row('בלי חשבונית או קבלה', r.noDoc.length, sumAmt(r.noDoc), r.noDoc.length ? 'bad' : '')}
+          ${row('לא דורש חשבונית (העברה בין חשבונות, החזר, הלוואה)', r.noNeed.length, sumAmt(r.noNeed))}
+          ${row('סך הכל נכנס לבנק', r.bank.length, sumAmt(r.bank), 'tot')}</tbody>
+        <tbody><tr class="vrow"><td colspan="3"><b>חשבוניות וקבלות שהוצאת בחודש</b></td></tr>
+          ${row('נמצא להן תשלום בבנק בחודש הזה', r.paid.length - r.paidOther.length, r.gsum(r.paid.filter(g => !g.paidOut)), 'ok')}
+          ${r.paidOther.length ? row('שולמו בבנק בחודש אחר', r.paidOther.length, r.gsum(r.paidOther)) : ''}
+          ${row('לא נמצא להן תשלום בבנק', r.unpaid.length, r.gsum(r.unpaid), r.unpaid.length ? 'warn' : '')}
+          ${row('סך הכל חשבוניות', r.groups.length, r.gsum(r.groups), 'tot')}</tbody></table>
+      <div class="meta">${accounts.length ? `חשבונות בנק בדוח: ${esc(accounts.join(', '))}. ` : 'לא הועלו תנועות בנק לחודש הזה. '}זיכויים בכרטיסי אשראי לא נכללים. חשבונית וקבלה על אותו תשלום נספרות פעם אחת.${r.pending ? ` ${r.pending} מסמכים ממתינים לאישור ולא נכללו.` : ''}</div></section>
+    ${sec('הכנסות בבנק שלא נמצאה להן חשבונית', '#b42318', r.noDoc.length, `סך הכל ${esc(fmtMoney(sumAmt(r.noDoc)))}. אם הוצאת חשבונית, העלה אותה לאתר. אם לא, צריך להוציא חשבונית ללקוח`,
+      `<table>${head([['תאריך'], ['משלם'], ['חשבון'], ['מצב'], ['סכום', 1]])}<tbody>${r.noDoc.map(t => `<tr><td class="dt">${fmtDateLong(t.date)}</td><td>${payer(t)}</td><td class="sub">${acc(t)}</td><td class="sub">${esc(t._status === 'check' ? 'לבדיקה' : t._status === 'pending' ? 'טרם נבדק' : 'חסרה חשבונית')}${t.needReason ? `<div>${esc(t.needReason)}</div>` : ''}</td><td class="amt">${esc(fmtMoney(t.amount))}</td></tr>`).join('')}</tbody></table>`, 'אין. לכל ההכנסות בבנק נמצאה חשבונית או קבלה.')}
+    ${sec('חשבוניות שלא נמצא להן תשלום בבנק', '#b54708', r.unpaid.length, `סך הכל ${esc(fmtMoney(r.gsum(r.unpaid)))}. אולי שולמו במזומן, בצ׳ק שעוד לא הופקד, באשראי או לחשבון שלא הועלה, או שעוד לא שולמו`,
+      `<table>${head([['תאריך'], ['לקוח'], ['מסמכים'], ['סכום', 1]])}<tbody>${r.unpaid.map(g => `<tr><td class="dt">${fmtDateLong(g.date)}</td><td>${esc(custOf(g.docs[0]))}</td><td>${docsCell(g.docs, r.ym)}</td><td class="amt">${esc(fmtMoney(g.amount, g.docs[0].currency || 'ILS'))}</td></tr>`).join('')}</tbody></table>`, 'אין. לכל החשבוניות מהחודש נמצא תשלום בבנק.')}
+    ${sec('הכנסות מותאמות', '#067647', r.matched.length, 'הכסף שנכנס לבנק והחשבונית או הקבלה שנמצאה לו',
+      `<table>${head([['תאריך'], ['משלם'], ['חשבון'], ['מסמכים'], ['בחשבוניות', 1], ['בבנק', 1]])}<tbody>${r.matched.map(t => { const ds = dsum(t._docs.filter(d => d.docType !== 'credit_note' && (INV_T.has(d.docType) || !t._docs.some(x => INV_T.has(x.docType))))); return `<tr><td class="dt">${fmtDateLong(t.date)}</td><td>${payer(t)}</td><td class="sub">${acc(t)}</td><td>${docsCell(t._docs, r.ym)}</td><td class="amt">${Math.abs(ds - t.amount) >= 1 ? `<b>${esc(fmtMoney(ds))}</b>` : esc(fmtMoney(ds))}</td><td class="amt">${esc(fmtMoney(t.amount))}</td></tr>`; }).join('')}</tbody></table>`, 'אין.')}
+    ${r.paidOther.length ? sec('חשבוניות מהחודש ששולמו בחודש אחר', '#3538cd', r.paidOther.length, '',
+      `<table>${head([['תאריך'], ['לקוח'], ['מסמכים'], ['שולם בבנק'], ['סכום', 1]])}<tbody>${r.paidOther.map(g => `<tr><td class="dt">${fmtDateLong(g.date)}</td><td>${esc(custOf(g.docs[0]))}</td><td>${docsCell(g.docs, r.ym)}</td><td class="dt">${g.tx.map(t => `${fmtDateLong(t.date)} · ${esc(fmtMoney(t.amount))}`).join('<br>')}</td><td class="amt">${esc(fmtMoney(g.amount))}</td></tr>`).join('')}</tbody></table>`, '') : ''}
+    ${r.noNeed.length ? sec('נכנס לבנק ולא דורש חשבונית', '#98a2b3', r.noNeed.length, 'כדאי לעבור ולוודא שאין כאן הכנסה מלקוח',
+      `<table>${head([['תאריך'], ['משלם'], ['חשבון'], ['למה'], ['סכום', 1]])}<tbody>${r.noNeed.map(t => `<tr><td class="dt">${fmtDateLong(t.date)}</td><td>${payer(t)}</td><td class="sub">${acc(t)}</td><td class="sub">${esc(reasonOf(t) || '')}</td><td class="amt">${esc(fmtMoney(t.amount))}</td></tr>`).join('')}</tbody></table>`, '') : ''}
+    <footer class="p-foot">הופק ב-Ka-Ching. ההתאמה לפי מה שהועלה לאתר: דפי בנק, חשבוניות וקבלות. סכום מודגש בעמודת החשבוניות שונה מהסכום שנכנס לבנק.</footer>`;
 }
 
 /* לשונית הוראות קבע: כל התשלומים הקבועים, מקובצים לפי ספק. הם לא נכללים בדוח החוסרים */
@@ -2033,10 +2141,10 @@ window.addEventListener('beforeprint', () => {
   let root = $('#printRoot');
   if (!root){ root = document.createElement('div'); root.id = 'printRoot'; document.body.append(root); }
   rederive();
-  const vat = UI.tab === 'vat';
-  root.innerHTML = vat ? vatPrintHtml() : printHtml();
+  const vat = UI.tab === 'vat', inc = UI.tab === 'income';
+  root.innerHTML = vat ? vatPrintHtml() : inc ? incomePrintHtml() : printHtml();
   if (printTitle == null) printTitle = document.title;
-  document.title = `Ka-Ching ${vat ? 'מעמ' : 'דוח חוסרים'} ${periodLabel(period()).replace(/\//g, '-')}`;
+  document.title = inc ? `Ka-Ching התאמת הכנסות ${monthName(UI.incMonth || incDefaultMonth(incMonths()))}` : `Ka-Ching ${vat ? 'מעמ' : 'דוח חוסרים'} ${periodLabel(period()).replace(/\//g, '-')}`;
 });
 window.addEventListener('afterprint', () => {
   if (printTitle != null){ document.title = printTitle; printTitle = null; }
@@ -2165,6 +2273,7 @@ function rvDraftCapture(e){
   if (e.target.classList.contains('need') && e.target.value.trim()) e.target.classList.remove('need');
 }
 document.addEventListener('change', rvDraftCapture);
+document.addEventListener('change', e => { if (e.target.id === 'incMonth'){ UI.incMonth = e.target.value; renderFlows(); } });
 document.addEventListener('input', rvDraftCapture);
 document.addEventListener('input', e => { if (e.target.id === 'linkSearch'){ const v = e.target.value; const id = e.target.dataset.tx; clearTimeout(UI.lt); UI.lt = setTimeout(() => { openLink(id, v); const i = $('#linkSearch'); if (i){ i.focus(); i.setSelectionRange(v.length, v.length); } }, 250); } });
 document.addEventListener('click', e => {
@@ -2266,6 +2375,7 @@ document.addEventListener('click', e => {
     case 'copy-req': { const g = UI.missingGroups?.[+el.dataset.group]; if (g) copyText(requestText(g)); break; }
     case 'export': exportXlsx(); break;
     case 'pdf': window.print(); break;
+    case 'inc-pdf': window.print(); break;
     case 'vat-export': vatExport(); break;
     case 'goal-export': goalExport(); break;
     case 'goal-cell': {
