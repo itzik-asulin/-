@@ -11,6 +11,7 @@ import { claude, parseJson, modelFor } from './lib/claude.js';
 import { extractFromEmail, extractFromFile, saveEmailAttachment } from './lib/extract.js';
 import * as drive from './lib/drive.js';
 import * as pdfsplit from './lib/pdfsplit.js';
+import * as docfile from './lib/docfile.js';
 import * as monthly from './lib/monthly.js';
 import { israelToday, prevMonth, monthOf, isMonth } from './lib/report.js';
 
@@ -201,6 +202,27 @@ api.post('/drive/backfill', wrap(async (req, res) => {
   res.json({ results: out });
 }));
 
+// הקבלה עצמה (תמונה או PDF), כדי להציג אותה באתר. מ-Drive לפי fileId, או מהמייל לפי emailId ושם הקובץ
+api.get('/doc-file', wrap(async (req, res) => {
+  const fileId = String(req.query.fileId || ''), emailId = String(req.query.emailId || ''), name = String(req.query.name || '').slice(0, 300);
+  let out;
+  if (fileId){
+    if (!/^[\w-]{1,200}$/.test(fileId)) return res.status(400).json({ error: 'bad_request' });
+    out = await docfile.fromDrive(req.user.email, fileId);
+  } else if (emailId){
+    if (!/^[\w-]{1,100}$/.test(emailId)) return res.status(400).json({ error: 'bad_request' });
+    out = await docfile.fromEmail(req.user.email, emailId, name);
+  } else return res.status(400).json({ error: 'bad_request' });
+  if (out.text) return res.json(out);
+  res.set({
+    'Content-Type': out.mime,
+    'Cache-Control': 'private, max-age=3600',
+    'Content-Disposition': `${out.mime === 'application/octet-stream' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(out.name)}`,
+    'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox"
+  });
+  res.send(out.buf);
+}));
+
 api.post('/pdf/page', wrap(async (req, res) => {
   const { id, page, bizNames, precise } = req.body || {};
   res.json(await pdfsplit.page(req.user.email, { id, page, bizNames: String(bizNames || ''), precise: !!precise }));
@@ -220,6 +242,11 @@ app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 /* ---------- האתר עצמו ---------- */
+// pdf.js להצגת קבלות PDF באתר (מותקן מ-npm, מוגש מאותו שרת)
+app.use('/vendor/pdfjs', express.static(path.join(__dirname, 'node_modules', 'pdfjs-dist'), {
+  maxAge: '7d', index: false,
+  setHeaders: (res, file) => { if (file.endsWith('.mjs')) res.setHeader('Content-Type', 'text/javascript; charset=utf-8'); }
+}));
 app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html', maxAge: '10m' }));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
