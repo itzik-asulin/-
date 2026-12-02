@@ -227,9 +227,10 @@ async function init(){
   if (dirty.size) flush();
   syncInputs(); rederive(); renderAll();
   if (back) openSettings();
+  touchSeen();
   setTimeout(maybeAutoScan, 4000);
-  setInterval(maybeAutoScan, 10 * 60e3);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) maybeAutoScan(); });
+  setInterval(() => { maybeAutoScan(); if (!document.hidden) touchSeen(); }, 10 * 60e3);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden){ maybeAutoScan(); touchSeen(); renderToday(); } });
 }
 // מאיזה חודש מתחילים לשלוח: עד ה-10 בחודש כולל, כבר הדוח על החודש הקודם. אחרי ה-10, הדוח על החודש הנוכחי (יישלח בחודש הבא)
 function reportSince(){
@@ -368,7 +369,8 @@ function addDocs(res, ctx){
       date: parseDate(str(x.date)) || ctx.fallbackDate || null, amount: amount == null ? null : Math.abs(amount), currency,
       vat: num(x.vat), number: str(x.number), dir: x.direction === 'income' ? 'income' : 'expense',
       exempt: !!x.exempt, foreign: !!x.foreign || currency !== 'ILS', linkOnly: !!x.linkOnly,
-      cardLast4: str(x.cardLast4), desc: str(x.description), allocNum: str(x.allocationNumber).replace(/\D/g, ''), review: 'pending'
+      cardLast4: str(x.cardLast4), desc: str(x.description), allocNum: str(x.allocationNumber).replace(/\D/g, ''), review: 'pending',
+      addedAt: Date.now()
     };
     const f = ctx.file || ctx.files?.[str(x.source)];
     if (f?.id){ d.fileId = f.id; d.fileUrl = f.url; }
@@ -667,10 +669,10 @@ function mapPrompt(preview, sheet, file){
 ${preview}
 
 Reply with ONLY JSON:
-{"accountType":"bank|credit","accountLabel":"short Hebrew label, e.g. \\"בנק לאומי 12-345/67\\" or \\"ויזה כאל 4417\\"","cardLast4":"1234 or null","sections":[{"headerRow":0,"columns":{"date":0,"chargeDate":null,"description":1,"amount":null,"debit":null,"credit":null,"currency":null,"originalAmount":null,"originalCurrency":null,"reference":null},"amountMeaning":"expense_positive|expense_negative|debit_credit_columns"}]}
+{"accountType":"bank|credit","accountLabel":"short Hebrew label, e.g. \\"בנק לאומי 12-345/67\\" or \\"ויזה כאל 4417\\"","cardLast4":"1234 or null","sections":[{"headerRow":0,"columns":{"date":0,"chargeDate":null,"description":1,"amount":null,"debit":null,"credit":null,"currency":null,"originalAmount":null,"originalCurrency":null,"reference":null,"details":null},"amountMeaning":"expense_positive|expense_negative|debit_credit_columns"}]}
 
 Column numbers are the [cellIndex] numbers. headerRow is the rowIndex of the column titles; data rows follow it until the next section.
-Credit cards: date = תאריך עסקה/רכישה, chargeDate = תאריך חיוב, description = שם בית העסק, amount = סכום חיוב (ILS), originalAmount/originalCurrency = סכום העסקה המקורי ומטבע when shown. Card charges are usually positive (expense_positive).
+Credit cards: date = תאריך עסקה/רכישה, chargeDate = תאריך חיוב, description = שם בית העסק, amount = סכום חיוב (ILS), originalAmount/originalCurrency = סכום העסקה המקורי ומטבע when shown, details = פירוט נוסף / הערות / סוג עסקה (where installments appear, e.g. "תשלום 2 מתוך 6"). Card charges are usually positive (expense_positive).
 Banks: debit = חובה/בחובה, credit = זכות/בזכות → amountMeaning "debit_credit_columns". If there is one signed amount column, use "amount" and say whether expenses are negative. Ignore balance (יתרה) columns.
 If there is no transaction table, return "sections":[].`;
 }
@@ -686,7 +688,8 @@ function heuristicMap(rows){
       debit: find(/חובה/), credit: find(/זכות/),
       amount: find(/סכום\s*(ה)?חיוב/) ?? find(/סכום|amount/i),
       originalAmount: find(/סכום\s*(ה)?עסקה|סכום\s*מקורי/),
-      currency: null, originalCurrency: find(/מטבע/), reference: find(/אסמכתא/)
+      currency: null, originalCurrency: find(/מטבע/), reference: find(/אסמכתא/),
+      details: find(/פירוט\s*נוסף|הערות|סוג\s*(ה)?עסקה|תשלומים/)
     };
     if (cols.date == null || cols.description == null) continue;
     const credit = /בית\s*ה?עסק|חיוב/.test(r.join(' '));
@@ -700,7 +703,7 @@ function normMap(m){
   const toIdx = v => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? null : Number(v);
   const sections = (Array.isArray(m.sections) ? m.sections : []).map(s => {
     const c = s?.columns || {}, cols = {};
-    for (const k of ['date','chargeDate','description','amount','debit','credit','currency','originalAmount','originalCurrency','reference']) cols[k] = toIdx(c[k]);
+    for (const k of ['date','chargeDate','description','amount','debit','credit','currency','originalAmount','originalCurrency','reference','details']) cols[k] = toIdx(c[k]);
     return { headerRow: toIdx(s?.headerRow), columns: cols, amountMeaning: ['expense_positive','expense_negative','debit_credit_columns'].includes(s?.amountMeaning) ? s.amountMeaning : (cols.debit != null && cols.credit != null ? 'debit_credit_columns' : 'expense_positive') };
   }).filter(s => s.headerRow != null && s.columns.date != null && (s.columns.amount != null || s.columns.debit != null || s.columns.credit != null));
   return { accountType: m.accountType === 'credit' ? 'credit' : 'bank', accountLabel: str(m.accountLabel), cardLast4: str(m.cardLast4), sections };
@@ -732,24 +735,32 @@ function applyMapping(rows, map, srcId){
       if (!amount) continue;
       const origAmount = c.originalAmount != null ? parseAmount(get(row, 'originalAmount')) : null;
       const origCurrency = c.originalCurrency != null ? curCode(cellStr(get(row, 'originalCurrency'))) : '';
+      // סכום העסקה המלא בשקלים, כשהוא שונה מהחיוב: קנייה בתשלומים
+      const deal = !origCurrency && origAmount && Math.abs(origAmount) - amount > 1 ? +Math.abs(origAmount).toFixed(2) : null;
       out.push({ sourceId: srcId, date, chargeDate: parseDate(get(row, 'chargeDate')), desc: desc || '(ללא תיאור)', amount: +amount.toFixed(2), dir, currency: 'ILS',
         origAmount: origCurrency && origAmount ? Math.abs(origAmount) : null, origCurrency: origCurrency && origAmount ? origCurrency : null,
-        ref: cellStr(get(row, 'reference')) });
+        ref: cellStr(get(row, 'reference')), note: cellStr(get(row, 'details')).slice(0, 120), dealAmount: deal });
     }
   });
   return out;
 }
 function addTx(list, source){
-  const have = new Set(S.tx.map(t => t.id));
+  const have = new Map(S.tx.map(t => [t.id, t]));
   const occ = {}; let added = 0;
   for (const t of list){
     const base = hash([source.label || source.fileName, t.date, t.amount, t.dir, t.desc].join('|'));
     occ[base] = (occ[base] || 0) + 1;
     t.id = 'T' + base + '-' + occ[base];
-    if (have.has(t.id)) continue;
+    const old = have.get(t.id);
+    if (old){ // אותה תנועה הועלתה שוב: משלימים פרטים שלא היו בקובץ הקודם (פירוט תשלומים)
+      if (t.note && !old.note) old.note = t.note;
+      if (t.dealAmount && !old.dealAmount) old.dealAmount = t.dealAmount;
+      continue;
+    }
+    t.addedAt = Date.now();
     t.merchant = ''; t.aliases = []; t.category = ''; t.needsDoc = null; t.needReason = '';
     if (!CAP.ai){ const [n, r] = ruleNeed(t); t.needsDoc = n; t.needReason = r; t.ruleBased = true; }
-    S.tx.push(t); have.add(t.id); added++;
+    S.tx.push(t); have.set(t.id, t); added++;
   }
   return added;
 }
@@ -964,9 +975,61 @@ function dateScore(t, d){
 }
 const docSide = d => d.dir === 'income' ? 'in' : d.docType === 'credit_note' ? 'in' : 'out';
 const needOf = t => S.overrides[t.id]?.needsDoc || t.needsDoc || null;
+// קנייה בתשלומים: כל התשלומים של אותה קנייה מקבלים את החשבונית של הקנייה
+const INST_RX = [/תשלום\s*(\d{1,2})\s*(?:מתוך|מ-|מ|\/)\s*(\d{1,2})/, /(\d{1,2})\s*\/\s*(\d{1,2})\s*תשלומים/, /(\d{1,2})\s*מתוך\s*(\d{1,2})\s*תשלומים/, /payment\s*(\d{1,2})\s*(?:of|\/)\s*(\d{1,2})/i];
+function instOf(t){
+  if (t.dir !== 'out') return null;
+  const txt = `${t.note || ''} ${t.desc || ''}`;
+  for (const rx of INST_RX){ const m = txt.match(rx); if (m){ const k = +m[1], n = +m[2]; if (n >= 2 && n <= 72 && k >= 1 && k <= n) return { k, n }; } }
+  return null;
+}
+const addYm = (ym, k) => { let y = +ym.slice(0, 4), m = +ym.slice(5, 7) + k; while (m < 1){ m += 12; y--; } while (m > 12){ m -= 12; y++; } return `${y}-${pad(m)}`; };
+const ymDiff = (a, b) => (+a.slice(0, 4) - +b.slice(0, 4)) * 12 + (+a.slice(5, 7) - +b.slice(5, 7));
+const instName = t => str(t.merchant || t.desc).toLowerCase().replace(/תשלום.*$|\d+\s*\/\s*\d+|[^\p{L}\s]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+function instSeries(){
+  const byKey = new Map();
+  for (const t of S.tx){ const i = instOf(t); if (!i) continue; const k = [t.sourceId, instName(t), i.n].join('|'); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push({ t, i }); }
+  const out = [];
+  for (const list of byKey.values()){
+    const sameDate = new Map(); for (const x of list) sameDate.set(x.t.date, (sameDate.get(x.t.date) || 0) + 1);
+    // תאריך הקנייה: בחלק מהקבצים כל התשלומים מופיעים בתאריך הקנייה, ובחלק בתאריך החיוב של כל חודש
+    for (const x of list){ const ym = x.t.date.slice(0, 7); x.start = sameDate.get(x.t.date) > 1 || (x.t.chargeDate && x.t.chargeDate.slice(0, 7) !== ym) ? ym : addYm(ym, -(x.i.k - 1)); }
+    list.sort((a, b) => a.start.localeCompare(b.start));
+    let cur = null;
+    for (const x of list){
+      if (!cur || ymDiff(x.start, cur.start) > 1 || cur.list.some(y => y.i.k === x.i.k)){ cur = { start: x.start, n: x.i.n, list: [] }; out.push(cur); }
+      cur.list.push(x);
+    }
+  }
+  return out.filter(s => s.list.length);
+}
+function linkInstallments(rej){
+  const docById = new Map(S.docs.filter(isApproved).map(d => [d.id, d]));
+  let added = 0;
+  for (const s of instSeries()){
+    const ids = new Set(s.list.map(x => x.t.id));
+    let docs = [...new Set(S.links.filter(l => ids.has(l.t) && l.by !== 'inst').map(l => l.d))].map(id => docById.get(id)).filter(Boolean);
+    if (!docs.length){
+      // חשבונית על הסכום המלא של הקנייה, מאותו ספק, סביב תאריך הקנייה
+      const amts = s.list.map(x => x.t.amount).sort((a, b) => a - b), per = amts[Math.floor(amts.length / 2)];
+      const totals = [...new Set([per * s.n, ...s.list.map(x => x.t.dealAmount).filter(Boolean)])];
+      const t0 = s.list[0].t;
+      const cands = S.docs.filter(d => isApproved(d) && d.dir !== 'income' && d.amount && d.date && Math.abs(ymDiff(d.date.slice(0, 7), s.start)) <= 1
+        && totals.some(T => Math.abs(d.amount - T) <= Math.max(5, T * 0.02)) && !s.list.some(x => rej.has(x.t.id + '|' + d.id)))
+        .map(d => ({ d, n: nameScore(t0, d) })).filter(c => c.n >= 0.5).sort((a, b) => b.n - a.n);
+      if (cands.length) docs = [cands[0].d];
+    }
+    for (const x of s.list) for (const d of docs){
+      if (rej.has(x.t.id + '|' + d.id) || S.links.some(l => l.t === x.t.id && l.d === d.id)) continue;
+      S.links.push({ t: x.t.id, d: d.id, by: 'inst', conf: 0.95, reason: `תשלום ${x.i.k} מתוך ${s.n} של אותה קנייה` });
+      added++;
+    }
+  }
+  return added;
+}
 function localMatch(){
   applyBizDir(); autoApproveIncome();
-  S.links = S.links.filter(l => l.by !== 'auto');
+  S.links = S.links.filter(l => l.by !== 'auto' && l.by !== 'inst');
   const rej = new Set(S.rejects);
   const used = new Set(S.links.map(l => l.d));
   const txDocs = new Map();
@@ -998,6 +1061,7 @@ function localMatch(){
     if (!txDocs.has(c.t.id)) txDocs.set(c.t.id, []);
     txDocs.get(c.t.id).push(c.d);
   }
+  linkInstallments(rej);
   markDirty('links');
 }
 function matchPrompt(txLines, docLines){
@@ -1063,7 +1127,7 @@ async function runMatch(){
     if (ctl.signal.aborted) throw { code: 'cancelled' };
     const before = S.links.length;
     localMatch(); jobs.match.done = 1; jobs.match.label = 'Claude מתאים את מה שנשאר פתוח'; renderJobs();
-    if (CAP.ai){ const n = await aiMatchPass(ctl); msg = n ? `Ka-Ching! נמצאו עוד ${n} התאמות.` : 'לא נמצאו התאמות נוספות.'; }
+    if (CAP.ai){ const n = await aiMatchPass(ctl); linkInstallments(new Set(S.rejects)); msg = n ? `Ka-Ching! נמצאו עוד ${n} התאמות.` : 'לא נמצאו התאמות נוספות.'; }
     else msg = `התאמה בסיסית בוצעה (${Math.max(0, S.links.length - before)} חדשות). Claude לא מוגדר בשרת, לכן התאמות מורכבות לא נבדקו.`;
   } catch (e){ msg = errText(e); }
   delete jobs.match;
@@ -1144,7 +1208,7 @@ function rederive(){
   for (const t of S.tx) t._docs = [];
   for (const d of S.docs) d._tx = [];
   const don = donationKeys(), rec = recurringKeys(don);
-  for (const t of S.tx){ const k = recKey(t), ok = t.dir === 'out' && !isCardBill(t); t._don = ok && don.has(k); t._rec = ok && !t._don && rec.has(k); }
+  for (const t of S.tx){ const k = recKey(t), ok = t.dir === 'out' && !isCardBill(t); t._don = ok && don.has(k); t._rec = ok && !t._don && rec.has(k); t._inst = instOf(t); }
   for (const l of S.links){ const t = txById.get(l.t), d = docById.get(l.d); t._docs.push(d); d._tx.push(t); }
   for (const t of S.tx) t._status = txStatus(t);
 }
@@ -1176,8 +1240,7 @@ function txStatus(t){
   return 'pending';
 }
 function srcOf(t){ return S.sources.find(s => s.id === t.sourceId); }
-function stats(){
-  const p = period();
+function stats(p = period()){
   const tx = S.tx.filter(t => inPeriod(t.date, p));
   const by = k => tx.filter(t => t._status === k);
   const sum = list => list.reduce((a, t) => a + t.amount, 0);
@@ -1190,7 +1253,147 @@ function stats(){
 /* ============================== תצוגה ============================== */
 function chip(st){ const m = ST[st]; return `<span class="chip ${m.cls}">${m.label}</span>`; }
 function money(t){ return `${t.dir === 'in' ? '+' : ''}${fmtMoney(t.amount)}`; }
-function renderAll(){ renderBanner(); renderSummary(); renderJobs(); renderNotes(); renderBank(); renderMail(); renderDocs(); renderReview(); renderReport(); renderFlows(); renderRecurring(); renderDonations(); renderVat(); renderGoal(); renderCaps(); }
+/* ============================== מה חדש והתראות, בראש לוח העבודה ============================== */
+// מתי היית כאן בפעם הקודמת: הפסקה של חצי שעה ומעלה נחשבת לביקור חדש. נשמר בחשבון, כך שזה זהה במחשב ובטלפון
+function touchSeen(){
+  if (S.demo || !CAP.saveOk) return;
+  const now = Date.now(), st = S.settings;
+  if (!st.seenLast){ st.seenLast = st.seenPrev = now; markDirty('settings'); return; }
+  if (now - st.seenLast < 5 * 60e3) return;
+  if (now - st.seenLast > 30 * 60e3) st.seenPrev = st.seenLast;
+  st.seenLast = now; markDirty('settings');
+}
+function whenText(ts){
+  const d = new Date(ts), now = new Date(), ymd = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return ymd(d) === ymd(now) ? `היום ב-${hm}` : ymd(d) === ymd(y) ? `אתמול ב-${hm}` : `ב-${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+}
+function greetText(){
+  const h = new Date().getHours(), first = str(CAP.me?.name).split(/\s+/)[0];
+  return `${h < 5 ? 'לילה טוב' : h < 12 ? 'בוקר טוב' : h < 17 ? 'צהריים טובים' : h < 22 ? 'ערב טוב' : 'לילה טוב'}${first ? ' ' + first : ''}`;
+}
+function whatsNew(){
+  const since = S.settings.seenPrev;
+  if (!since) return null;
+  const tx = S.tx.filter(t => t.addedAt > since), docs = S.docs.filter(d => d.addedAt > since && d.review !== 'rejected');
+  const credit = tx.filter(t => srcOf(t)?.kind === 'credit').length, mail = docs.filter(d => d.origin === 'gmail').length;
+  return { since, bank: tx.length - credit, credit, mail, up: docs.length - mail };
+}
+// ספירה לאחור לדיווח מע"מ, לפי ההגדרות (חודשי או דו-חודשי, ועד איזה יום בחודש)
+function vatDue(today = todayISO()){
+  const bi = S.settings.vatFreq === 'bi', day = [15, 19, 23].includes(+S.settings.vatDay) ? +S.settings.vatDay : 15;
+  let ym = today.slice(0, 7);
+  for (let i = 0; i < 4; i++, ym = nextYm(ym)){
+    const end = prevYm(ym);
+    if (bi && +end.slice(5, 7) % 2) continue; // דו-חודשי: ינואר-פברואר, מרץ-אפריל וכו'
+    const due = `${ym}-${pad(day)}`;
+    if (due < today) continue;
+    return { due, p: { from: (bi ? prevYm(end) : end) + '-01', to: monthEnd(end) }, days: Math.round((Date.parse(due) - Date.parse(today)) / 864e5) };
+  }
+  return null;
+}
+// ספק ששולח חשבונית כל חודש, והחודש היא עוד לא הגיעה
+const vendKey = d => str(d.vendor).toLowerCase().replace(/בע"?מ|בע״מ|ltd\.?|inc\.?|[^\p{L}\p{N}]/gu, '').slice(0, 30);
+function lateInvoices(today = todayISO()){
+  const ign = S.settings.lateIgnore || {}, cur = today.slice(0, 7), prev = prevYm(cur), dayNow = +today.slice(8, 10);
+  const byV = new Map();
+  for (const d of S.docs){
+    if (d.dir === 'income' || d.review === 'rejected' || !d.date || isDonationDoc(d)) continue;
+    const k = vendKey(d); if (!k) continue;
+    if (!byV.has(k)) byV.set(k, { k, name: d.vendor, months: new Map() });
+    const g = byV.get(k), ym = d.date.slice(0, 7);
+    if (!g.months.has(ym)) g.months.set(ym, []);
+    g.months.get(ym).push(d);
+  }
+  const out = [];
+  for (const g of byV.values()){
+    if (ign[g.k]) continue;
+    for (const T of [prev, cur]){
+      if (g.months.has(T)) continue;
+      const hit = [1, 2, 3, 4].map(i => addYm(T, -i)).filter(m => g.months.has(m));
+      if (hit.length < 3) continue;
+      // היום בחודש שבו החשבונית מגיעה בדרך כלל, ועוד יומיים של סבלנות
+      const exp = Math.max(...hit.slice(0, 3).map(m => Math.max(...g.months.get(m).map(d => +d.date.slice(8, 10)))));
+      if (T === cur && dayNow <= exp + 2) continue;
+      if (T === prev && exp >= 26 && dayNow <= 3) continue;
+      const lastYm = [...g.months.keys()].sort().pop(), last = g.months.get(lastYm).sort((a, b) => b.date.localeCompare(a.date))[0];
+      out.push({ k: g.k, name: g.name, month: T, exp, last });
+      break;
+    }
+  }
+  return out.sort((a, b) => a.month.localeCompare(b.month) || a.name.localeCompare(b.name));
+}
+// הוראת קבע שהמחיר שלה עלה: כמה חיובים קבועים באותו סכום, ואז סכום גבוה יותר
+function priceRises(today = todayISO()){
+  const seen = S.settings.priceSeen || {}, near = (a, b) => Math.abs(a - b) <= Math.max(1, b * 0.01);
+  const groups = new Map();
+  for (const t of S.tx){ if (!t._rec) continue; const k = recKey(t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+  const out = [];
+  for (const [k, list] of groups){
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    const amts = list.map(t => t.amount), L = amts[amts.length - 1];
+    let j = amts.length - 1; while (j >= 0 && near(amts[j], L)) j--;
+    if (j < 1) continue;
+    const P = amts[j], before = amts.slice(Math.max(0, j - 2), j + 1);
+    if (!before.every(a => near(a, P)) || L - P < 5 || (L - P) / P < 0.03) continue;
+    const since = list[j + 1].date;
+    if ((Date.parse(today) - Date.parse(since)) / 864e5 > 150 || (seen[k] && near(seen[k], L))) continue;
+    const t = list[list.length - 1];
+    out.push({ k, name: t.merchant || t.desc, from: P, to: L, pct: Math.round((L - P) / P * 100), since });
+  }
+  return out.sort((a, b) => b.pct - a.pct);
+}
+const ICON = {
+  clock: '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  mail: '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
+  up: '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>'
+};
+function renderToday(){
+  const el = $('#todayBar'); if (!el) return;
+  const parts = [];
+  const w = whatsNew();
+  if (S.demo) parts.push('אלה נתוני דוגמה.');
+  else if (!w) parts.push('ברוך הבא! מעכשיו יופיע כאן מה חדש מאז הביקור הקודם.');
+  else {
+    const n = (k, one, many) => k ? (k === 1 ? one : `${k} ${many}`) : '';
+    const bits = [n(w.mail, 'קבלה חדשה מהמייל', 'קבלות חדשות מהמייל'), n(w.up, 'קבלה שהועלתה', 'קבלות שהועלו'), n(w.bank, 'תנועת בנק חדשה', 'תנועות בנק חדשות'), n(w.credit, 'תנועת אשראי חדשה', 'תנועות אשראי חדשות')].filter(Boolean);
+    parts.push(`<span class="muted">מאז הביקור הקודם (${whenText(w.since)}):</span> ${bits.length ? bits.join(' · ') : 'אין חדש.'}`);
+  }
+  const pend = S.docs.filter(d => d.review === 'pending').length;
+  if (pend) parts.push(`<button class="linkbtn" data-act="today-tab" data-tab="review" type="button">${pend === 1 ? 'קבלה אחת מחכה' : pend + ' קבלות מחכות'} לאישור שלך</button>`);
+  const alerts = [];
+  const v = vatDue();
+  if (v && !S.demo){
+    const r = vatReport(v.p), has = r.out.length + r.inp.length > 0 && Math.abs(r.net) >= 1;
+    const when = v.days === 0 ? 'היום' : v.days === 1 ? 'מחר' : `עוד ${v.days} ימים`;
+    alerts.push(`<button class="alert${v.days <= 3 ? ' bad' : v.days <= 7 ? ' warn' : ''}" data-act="go-vat" type="button" title="לפי ההגדרות: ${S.settings.vatFreq === 'bi' ? 'דיווח דו-חודשי' : 'דיווח חודשי'}, עד ה-${S.settings.vatDay || 15} לחודש. אפשר לשנות בהגדרות.">${ICON.clock}<span><b>${when}</b> לדיווח מע״מ על ${esc(periodLabel(v.p))}${has ? ` · צפי ${r.net >= 0 ? 'לתשלום' : 'להחזר'} <span class="num">${esc(fmtMoney(Math.abs(r.net)))}</span>` : ''}</span></button>`);
+  }
+  const late = lateInvoices();
+  if (late.length) alerts.push(`<button class="alert warn" data-act="late-list" type="button">${ICON.mail}<span>${late.length === 1 ? `החשבונית החודשית מ${esc(late[0].name)} עוד לא הגיעה` : `${late.length} חשבוניות חודשיות עוד לא הגיעו`}</span></button>`);
+  const rises = priceRises();
+  if (rises.length) alerts.push(`<button class="alert warn" data-act="rise-list" type="button">${ICON.up}<span>${rises.length === 1 ? `${esc(rises[0].name)} התייקר ב-${rises[0].pct}%` : `${rises.length} הוראות קבע התייקרו`}</span></button>`);
+  el.innerHTML = `<div class="today-l"><b class="hello">${esc(greetText())}</b> ${parts.join(' ')}</div>${alerts.length ? `<div class="alerts">${alerts.join('')}</div>` : ''}`;
+}
+function openLateList(){
+  const list = lateInvoices();
+  if (!list.length){ closeModal(); renderToday(); return; }
+  modal('חשבוניות חודשיות שעוד לא הגיעו', `<div class="muted" style="font-size:13.5px">ספקים ששולחים חשבונית כל חודש, ולחודש הזה עוד אין מהם חשבונית באתר.</div>
+    <ul class="alert-list">${list.map(x => `<li><div><b>${esc(x.name)}</b> · החשבונית של ${esc(monthName(x.month))}
+      <div class="muted">בדרך כלל מגיעה עד ה-${x.exp} לחודש. האחרונה: ${fmtDateLong(x.last.date)}, <span class="num">${esc(fmtMoney(x.last.amount, x.last.currency))}</span></div></div>
+      <div class="actions"><button class="btn small" data-act="late-ask" data-k="${esc(x.k)}" type="button">העתק בקשה לספק</button><button class="btn small ghost" data-act="late-ign" data-k="${esc(x.k)}" type="button">כבר לא ספק שלנו</button></div></li>`).join('')}</ul>`,
+    `<button class="btn" data-act="close" type="button">סגור</button>`);
+}
+function openRiseList(){
+  const list = priceRises();
+  if (!list.length){ closeModal(); renderToday(); return; }
+  modal('הוראות קבע שהתייקרו', `<div class="muted" style="font-size:13.5px">תשלומים קבועים שהסכום שלהם עלה לאחרונה.</div>
+    <ul class="alert-list">${list.map(x => `<li><div><b>${esc(x.name)}</b> · עלה ב-${x.pct}%
+      <div class="muted">מ-<span class="num">${esc(fmtMoney(x.from))}</span> ל-<span class="num">${esc(fmtMoney(x.to))}</span>, החל מ-${fmtDateLong(x.since)}</div></div>
+      <div class="actions"><button class="btn small ghost" data-act="rise-seen" data-k="${esc(x.k)}" data-to="${x.to}" type="button">ראיתי, הסתר</button></div></li>`).join('')}</ul>`,
+    `<button class="btn" data-act="today-tab" data-tab="recurring" type="button">ללשונית הוראות קבע</button><button class="btn" data-act="close" type="button">סגור</button>`);
+}
+function renderAll(){ renderBanner(); renderToday(); renderSummary(); renderJobs(); renderNotes(); renderBank(); renderMail(); renderDocs(); renderReview(); renderReport(); renderFlows(); renderRecurring(); renderDonations(); renderVat(); renderGoal(); renderCaps(); }
 function renderBanner(){
   const el = $('#demoBanner');
   if (!S.demo){ el.innerHTML = ''; return; }
@@ -1243,7 +1446,7 @@ function renderBank(){
     const src = srcOf(t);
     const docs = t._docs.map(d => canView(d) ? `<button class="linkbtn" data-act="view-doc" data-d="${d.id}" type="button">${esc(DOC_TYPES[d.docType])}</button>` : esc(DOC_TYPES[d.docType])).join(' + ');
     const sub = [t.merchant && t.merchant !== t.desc ? esc(t.desc) : '', src ? esc(src.label) : '', t.origAmount ? `<span class="num">${esc(fmtMoney(t.origAmount, t.origCurrency))}</span>` : '', docs ? `מסמך: ${docs}` : (reasonOf(t) && t._status !== 'missing' ? esc(reasonOf(t)) : '')].filter(Boolean).join(' · ');
-    return `<li class="row st-${t._status}"><span class="d">${fmtDate(t.date)}</span><span class="n">${esc(t.merchant || t.desc)}</span><span class="a num ${t.dir === 'in' ? 'in' : ''}">${esc(money(t))}</span><span class="sub">${sub}</span><span class="x">${chip(t._status)}<button class="iconbtn" data-act="tx" data-id="${t.id}" aria-label="פעולות על התנועה" type="button">⋯</button></span></li>`;
+    return `<li class="row st-${t._status}"><span class="d">${fmtDate(t.date)}</span><span class="n">${esc(t.merchant || t.desc)}${t._inst ? ` <span class="chip type">תשלום ${t._inst.k} מתוך ${t._inst.n}</span>` : ''}</span><span class="a num ${t.dir === 'in' ? 'in' : ''}">${esc(money(t))}</span><span class="sub">${sub}</span><span class="x">${chip(t._status)}<button class="iconbtn" data-act="tx" data-id="${t.id}" aria-label="פעולות על התנועה" type="button">⋯</button></span></li>`;
   }).join('') + (list.length > shown.length ? `<li><button class="more" data-act="more" data-what="tx" type="button">הצג עוד ${Math.min(150, list.length - shown.length)} מתוך ${list.length - shown.length} שנותרו</button></li>` : '');
 }
 const MAIL_ST = { doc: ['נמצא מסמך','ok'], link: ['קישור בלבד','warn'], irrelevant: ['לא רלוונטי','muted'], error: ['שגיאה','bad'] };
@@ -1482,7 +1685,7 @@ function renderReview(){
         <span class="meta">${list.length ? 'לחץ על קבלה כדי לראות אותה בגדול, לבדוק את מה שה-AI קרא ולאשר.' : 'אין כרגע קבלות שמחכות לאישור.'}</span>
         ${list.length > 1 ? `<div class="actions"><button class="btn" data-act="rv-approve-all" type="button">אשר הכל (${list.length})</button></div>` : ''}</div>
       <div class="thumbs">
-        <label class="thumb add" for="fileDocs"><span class="add-ic" aria-hidden="true">+</span><b>הוסף קבלה</b><span>צלם או העלה קובץ</span></label>
+        <label class="thumb add" for="fileDocs"><span class="add-ic" aria-hidden="true">+</span><b>הוסף קבלה</b><span>צלם או העלה קובץ</span><span class="paste-hint">או הדבק צילום מסך עם Ctrl+V</span></label>
         ${list.map(d => { const dup = findDup(d); return `<button class="thumb" data-act="rv-open" data-id="${d.id}" type="button">
           <span class="th-img" data-thumb="${d.id}">${thumbInner(thumbCache.get(d.id))}</span>
           <span class="th-b"><span class="th-v">${esc(d.vendor)}</span><span class="th-a num">${esc(fmtMoney(d.amount, d.currency))}</span>
@@ -1854,8 +2057,8 @@ function incBar(){
     <label class="inc-month"><span>חודש</span><select id="incMonth">${months.map(m => `<option value="${m}"${m === UI.incMonth ? ' selected' : ''}>${esc(monthName(m))}</option>`).join('')}</select></label>
     <button class="btn small primary" data-act="inc-pdf" type="button">הורד PDF</button></div></div>`;
 }
-function incomePrintHtml(){
-  const r = incomeRecon(UI.incMonth || incDefaultMonth(incMonths())), biz = (S.settings.bizNames.split(',')[0] || '').trim();
+function incomePrintHtml(ym){
+  const r = incomeRecon(ym || UI.incMonth || incDefaultMonth(incMonths())), biz = (S.settings.bizNames.split(',')[0] || '').trim();
   const name = monthName(r.ym);
   const acc = t => esc(srcOf(t)?.label || '');
   const payer = t => `${esc(t.merchant || t.desc)}${t.merchant && t.desc && t.merchant !== t.desc ? `<div class="sub">${esc(t.desc)}</div>` : ''}`;
@@ -1907,11 +2110,12 @@ function renderRecurring(){
     return { k, name: names[0].name, list, inList, last: list[0], monthly: sumAmt(list) / Math.max(1, months.size), months: months.size, inSum: sumAmt(inList), cat: list.find(t => t.category)?.category || '', src: srcOf(list[0])?.label || '' };
   }).filter(r => r.inList.length).sort((a, b) => b.inSum - a.inSum);
   const monthlyTotal = rows.reduce((a, r) => a + r.monthly, 0);
+  const rises = new Map(priceRises().map(x => [x.k, x]));
   const rules = S.settings.recurringRules || {};
   const removed = Object.keys(rules).filter(k => rules[k] === 'no');
   const nameOf = k => { const t = S.tx.find(x => recKey(x) === k); return t ? (t.merchant || t.desc) : k; };
   const list = rows.length ? `<div class="tbl-wrap"><table class="rec-t"><thead><tr><th>ספק</th><th>קטגוריה</th><th>חשבון</th><th>חיוב אחרון</th><th style="text-align:end">בממוצע לחודש</th><th style="text-align:end">בתקופה</th><th></th></tr></thead><tbody>${rows.map(r => `<tr>
-      <td><b>${esc(r.name)}</b><div class="muted" style="font-size:12.5px">${r.months === 1 ? 'חודש אחד' : r.months + ' חודשים'} · ${r.inList.length === 1 ? 'חיוב אחד בתקופה' : r.inList.length + ' חיובים בתקופה'}</div></td>
+      <td><b>${esc(r.name)}</b>${rises.get(r.k) ? ` <span class="chip warn" title="מ-${esc(fmtMoney(rises.get(r.k).from))} ל-${esc(fmtMoney(rises.get(r.k).to))}">התייקר ב-${rises.get(r.k).pct}%</span>` : ''}<div class="muted" style="font-size:12.5px">${r.months === 1 ? 'חודש אחד' : r.months + ' חודשים'} · ${r.inList.length === 1 ? 'חיוב אחד בתקופה' : r.inList.length + ' חיובים בתקופה'}</div></td>
       <td>${esc(r.cat || '—')}</td><td class="muted">${esc(r.src)}</td><td class="dt">${fmtDateLong(r.last.date)}</td>
       <td class="amt">${esc(fmtMoney(r.monthly))}</td><td class="amt"><b>${esc(fmtMoney(r.inSum))}</b></td>
       <td style="white-space:nowrap"><button class="btn small ghost" data-act="rec-no" data-k="${esc(r.k)}" type="button">לא קבוע</button></td></tr>`).join('')}</tbody></table></div>`
@@ -2077,8 +2281,8 @@ function vatExport(){
   wb.Workbook = { Views: [{ RTL: true }] };
   XLSX.writeFile(wb, `מעמ-${r.p.from}-עד-${r.p.to}.xlsx`);
 }
-function vatPrintHtml(){
-  const r = vatReport(), biz = (S.settings.bizNames.split(',')[0] || '').trim();
+function vatPrintHtml(p = period()){
+  const r = vatReport(p), biz = (S.settings.bizNames.split(',')[0] || '').trim();
   const t = (list, kind) => list.length ? `<table><thead><tr><th>תאריך</th><th>${kind === 'out' ? 'לקוח' : 'ספק'}</th><th>${kind === 'out' ? 'סוג' : 'ח.פ'}</th><th>מספר</th><th class="amt">לפני מע״מ</th><th class="amt">מע״מ</th><th class="amt">סה״כ</th></tr></thead><tbody>${list.map(x => `<tr><td class="dt">${fmtDateLong(x.d.date)}</td><td>${esc(kind === 'out' ? (x.d.customer || x.d.desc || x.d.vendor) : x.d.vendor)}${x.why ? `<div class="sub">${esc(x.why)}</div>` : ''}</td><td class="sub">${esc(kind === 'out' ? DOC_TYPES[x.d.docType] : (x.d.taxId || ''))}</td><td>${esc(x.d.number || '')}</td><td class="amt">${esc(fmtMoney(x.net))}</td><td class="amt"><b>${esc(fmtMoney(x.vat))}</b></td><td class="amt">${esc(fmtMoney(x.total))}</td></tr>`).join('')}</tbody></table>` : '<div class="none">אין.</div>';
   return `<header class="p-head"><div><div class="p-brand">Ka-Ching</div><div class="p-title">חישוב מע״מ · ${esc(periodLabel(r.p))}</div>${biz ? `<div class="p-biz">${esc(biz)}</div>` : ''}</div><div class="p-meta">תקופה: ${fmtDateLong(r.p.from)} עד ${fmtDateLong(r.p.to)}<br>הופק: ${fmtDateLong(todayISO())}</div></header>
     <section class="p-sec p-summary"><h2 style="border-color:#1d3b66">סיכום</h2><table class="sumt"><thead><tr><th></th><th class="amt">לפני מע״מ</th><th class="amt">מע״מ</th></tr></thead><tbody>
@@ -2282,6 +2486,9 @@ function openSettings(){
     <div class="field"><label for="setBiz">שמות העסק והבעלים, מופרדים בפסיק. כך Claude מזהה חשבוניות שאתה הוצאת ללקוחות.</label><input type="text" id="setBiz" value="${esc(s.bizNames)}" placeholder="לדוגמה: שטיינברג שמאות מקרקעין, שלום שטיינברג"></div>
     <div class="field"><label for="setMode">מצב AI</label><select id="setMode"><option value="fast" ${s.aiMode !== 'precise' ? 'selected' : ''}>מהיר וזול: מתאים לרוב החשבוניות</option><option value="precise" ${s.aiMode === 'precise' ? 'selected' : ''}>מדויק: מודל חזק יותר. איטי ויקר יותר</option></select></div>
     <label class="chk"><input type="checkbox" id="setAuto" ${s.autoScan !== false ? 'checked' : ''}> סרוק את המייל אוטומטית, כל שעתיים כשהאתר פתוח</label>
+    <div class="field-2"><div class="field"><label for="setVatFreq">דיווח מע״מ</label><select id="setVatFreq"><option value="monthly" ${s.vatFreq !== 'bi' ? 'selected' : ''}>חודשי</option><option value="bi" ${s.vatFreq === 'bi' ? 'selected' : ''}>דו-חודשי</option></select></div>
+      <div class="field"><label for="setVatDay">עד איזה יום מדווחים</label><select id="setVatDay">${[[15, 'עד ה-15 לחודש'], [19, 'עד ה-19 (דיווח מקוון)'], [23, 'עד ה-23 (דיווח מפורט)']].map(([v, l]) => `<option value="${v}" ${(+s.vatDay || 15) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+    <div class="muted" style="font-size:12.5px;margin-top:-6px">לספירה לאחור למע״מ בלוח העבודה. רשות המסים מפרסמת כל שנה את המועדים המדויקים, ולפעמים הם זזים בגלל חגים או מצב ביטחוני.</div>
     <div class="field"><label for="setMax">מספר שרשורי מייל מקסימלי בכל סריקה</label><input type="number" id="setMax" min="10" max="2000" value="${s.maxThreads}" style="direction:ltr;max-width:140px"></div>
     <div class="note info" style="margin:0">החיבור לבנק נעשה דרך קובץ שאתה מוריד מאתר הבנק. האתר לא מבקש ולא שומר סיסמאות לבנק.</div>
     <div style="border-top:1px solid var(--line);padding-top:12px"><button class="btn danger" data-act="wipe" type="button">מחק את כל הנתונים</button> <span class="muted" style="font-size:12.5px">תנועות, מיילים שנסרקו, מסמכים והתאמות</span></div>`,
@@ -2411,8 +2618,8 @@ function periodLabel(p){
   if (p.from === ym + '-01' && p.to === monthEnd(ym2) && ym.slice(0, 4) === ym2.slice(0, 4)) return `${HE_MONTHS[+ym.slice(5, 7) - 1]}–${HE_MONTHS[+ym2.slice(5, 7) - 1]} ${ym.slice(0, 4)}`;
   return `${fmtDateLong(p.from)} עד ${fmtDateLong(p.to)}`;
 }
-function printHtml(){
-  const s = stats();
+function printHtml(p = period()){
+  const s = stats(p);
   const biz = (S.settings.bizNames.split(',')[0] || '').trim();
   const missOut = s.missing.filter(t => t.dir === 'out'), missIn = s.missing.filter(t => t.dir === 'in');
   const checkList = [...s.check, ...s.pending];
@@ -2455,7 +2662,7 @@ function printHtml(){
 let printTitle = null;
 window.addEventListener('beforeprint', () => {
   let root = $('#printRoot');
-  if (!root){ root = document.createElement('div'); root.id = 'printRoot'; document.body.append(root); }
+  if (!root){ root = document.createElement('div'); root.id = 'printRoot'; root.className = 'prt'; document.body.append(root); }
   rederive();
   const vat = UI.tab === 'vat', inc = UI.tab === 'income';
   root.innerHTML = vat ? vatPrintHtml() : inc ? incomePrintHtml() : printHtml();
@@ -2467,10 +2674,174 @@ window.addEventListener('afterprint', () => {
   const root = $('#printRoot'); if (root) root.innerHTML = '';
 });
 
+/* ============================== חבילת סוף חודש לרואת החשבון ============================== */
+// קובץ ZIP אחד: כל הקבלות והחשבוניות של החודש בתיקיות, קובץ אקסל, ודוחות PDF (חוסרים, התאמת הכנסות, מע"מ)
+function packMonths(){
+  const cur = todayISO().slice(0, 7), set = new Set();
+  for (const t of S.tx) if (t.date) set.add(t.date.slice(0, 7));
+  for (const d of S.docs) if (d.date && isApproved(d)) set.add(d.date.slice(0, 7));
+  const list = [...set].filter(m => m <= cur).sort().reverse();
+  return list.length ? list : [cur];
+}
+function packContents(ym){
+  const p = { from: ym + '-01', to: monthEnd(ym) };
+  const docs = S.docs.filter(d => isApproved(d) && d.date && inPeriod(d.date, p)).sort((a, b) => a.date.localeCompare(b.date));
+  const vatP = S.settings.vatFreq === 'bi' && +ym.slice(5, 7) % 2 === 0 ? { from: prevYm(ym) + '-01', to: p.to } : p;
+  return { ym, p, vatP, exp: docs.filter(d => d.dir !== 'income'), inc: docs.filter(d => d.dir === 'income'), noFile: docs.filter(d => !docSources(d).length), tx: S.tx.filter(t => inPeriod(t.date, p)).length };
+}
+function openPack(){
+  const months = packMonths(), prev = prevYm(todayISO().slice(0, 7));
+  if (!UI.packYm || !months.includes(UI.packYm)) UI.packYm = months.includes(prev) ? prev : months[0];
+  modal('חבילת סוף חודש לרואת החשבון', `
+    <div class="field"><label for="packMonth">לאיזה חודש</label><select id="packMonth">${months.map(m => `<option value="${m}" ${m === UI.packYm ? 'selected' : ''}>${esc(monthName(m))}</option>`).join('')}</select></div>
+    <div id="packInfo"></div><div id="packProg" aria-live="polite"></div>`,
+    `<button class="btn primary" data-act="pack-go" type="button">הורד את החבילה (ZIP)</button><button class="btn" data-act="close" type="button">סגור</button>`);
+  renderPackInfo();
+}
+function renderPackInfo(){
+  const box = $('#packInfo'); if (!box) return;
+  const c = packContents(UI.packYm), n = (k, one, many) => k === 1 ? one : `${k} ${many}`;
+  box.innerHTML = `<ul class="pack-list">
+    <li><b>קבלות וחשבוניות הוצאה:</b> ${n(c.exp.length, 'מסמך אחד', 'מסמכים')}, בתיקייה משלהן</li>
+    <li><b>חשבוניות הכנסה:</b> ${n(c.inc.length, 'מסמך אחד', 'מסמכים')}, בתיקייה משלהן</li>
+    <li><b>קובץ אקסל:</b> כל התנועות של החודש, מה חסר, ורשימת כל המסמכים בחבילה</li>
+    <li><b>דוחות PDF:</b> דוח חוסרים, התאמת הכנסות מול הבנק, ומע״מ${c.vatP !== c.p ? ` (דו-חודשי: ${esc(periodLabel(c.vatP))})` : ''}</li></ul>
+    ${c.noFile.length ? `<div class="note warnn" style="margin:0">${c.noFile.length === 1 ? 'למסמך אחד' : `ל-${c.noFile.length} מסמכים`} אין קובץ שמור (הועלו כשהשמירה ב-Drive הייתה כבויה). הם יופיעו ברשימה באקסל, בלי הקובץ עצמו.</div>` : ''}
+    ${S.docs.some(d => d.review === 'pending') ? `<div class="muted" style="font-size:13px">מסמכים שעוד מחכים לאישור לא נכנסים לחבילה.</div>` : ''}`;
+}
+document.addEventListener('change', e => { if (e.target.id === 'packMonth'){ UI.packYm = e.target.value; renderPackInfo(); } });
+
+// ספריות ליצירת PDF בדפדפן, נטענות רק כשצריך
+let pdfLibsP = null;
+const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej({ code: 'lib_failed' }); document.head.append(s); });
+function loadPdfLibs(){
+  if (!pdfLibsP) pdfLibsP = Promise.all([window.html2canvas || loadScript('/vendor/html2canvas/html2canvas.min.js'), window.PDFLib || loadScript('/vendor/pdf-lib/pdf-lib.min.js')]).catch(e => { pdfLibsP = null; throw e; });
+  return pdfLibsP;
+}
+// דוח (אותו HTML של ההדפסה) לקובץ PDF: מצלמים עמוד אחרי עמוד, וחותכים רק בין שורות
+async function htmlToPdf(html){
+  await loadPdfLibs();
+  const W = 703, PAGE_H = 1020, scale = 2;
+  const root = document.createElement('div'); root.id = 'pdfRoot'; root.className = 'prt';
+  const inner = document.createElement('div'); inner.innerHTML = html; root.append(inner);
+  // תאריכים עם נקודות (02.11.2026): עם לוכסנים הצילום של הדפדפן לפעמים מפרק אותם
+  const tw = document.createTreeWalker(inner, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) if (/\d\/\d/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/(\d{1,2})\/(\d{1,2})\/(\d{4})/g, '$1.$2.$3');
+  document.body.append(root);
+  try {
+    if (document.fonts?.ready) await document.fonts.ready;
+    const top0 = root.getBoundingClientRect().top, total = Math.ceil(root.scrollHeight);
+    const starts = [...root.querySelectorAll('tr, .p-sec, h2, .p-foot, .meta, .none')].map(e => Math.floor(e.getBoundingClientRect().top - top0)).filter(y => y > 0).sort((a, b) => a - b);
+    const pages = []; let y = 0;
+    while (y < total - 2){
+      let end = Math.min(total, y + PAGE_H);
+      if (end < total){ const cut = starts.filter(s => s > y + PAGE_H * 0.4 && s <= end).pop(); if (cut) end = cut; }
+      pages.push([y, end]); y = end;
+    }
+    const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
+    const pdf = await PDFDocument.create(), font = await pdf.embedFont(StandardFonts.Helvetica);
+    const A4w = 595.28, A4h = 841.89, mx = 12 / 25.4 * 72, mt = 13 / 25.4 * 72, k = (A4w - 2 * mx) / W;
+    root.style.overflow = 'hidden';
+    for (let i = 0; i < pages.length; i++){
+      const [a, b] = pages[i];
+      inner.style.marginTop = `-${a}px`; root.style.height = `${b - a}px`;
+      const canvas = await window.html2canvas(root, { scale, backgroundColor: '#ffffff', logging: false, width: W, height: b - a, windowWidth: 1200 });
+      const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.88));
+      const jpg = await pdf.embedJpg(new Uint8Array(await blob.arrayBuffer()));
+      const page = pdf.addPage([A4w, A4h]);
+      page.drawImage(jpg, { x: mx, y: A4h - mt - (b - a) * k, width: W * k, height: (b - a) * k });
+      if (pages.length > 1){ const t = `${i + 1} / ${pages.length}`; page.drawText(t, { x: A4w / 2 - font.widthOfTextAtSize(t, 8) / 2, y: 20, size: 8, font, color: rgb(0.45, 0.48, 0.55) }); }
+    }
+    return await pdf.save();
+  } finally { root.remove(); }
+}
+// ZIP בלי דחיסה (הקבלות כבר דחוסות), עם שמות קבצים בעברית
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8){ let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function makeZip(files){
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const now = new Date(), dt = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate(), tm = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  for (const f of files){
+    const nm = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(10, tm, true); h.setUint16(12, dt, true);
+    h.setUint32(14, crc, true); h.setUint32(18, sz, true); h.setUint32(22, sz, true); h.setUint16(26, nm.length, true);
+    parts.push(new Uint8Array(h.buffer), nm, f.data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(12, tm, true); c.setUint16(14, dt, true);
+    c.setUint32(16, crc, true); c.setUint32(20, sz, true); c.setUint32(24, sz, true); c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), nm);
+    off += 30 + nm.length + sz;
+  }
+  const cSize = central.reduce((a, x) => a + x.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cSize, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...central, new Uint8Array(e.buffer)], { type: 'application/zip' });
+}
+const safeName = s => str(s).replace(/"/g, '״').replace(/[\\/:*?<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+const extOf = f => ({ 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/heic': '.heic', 'image/heif': '.heic' })[f.mime] || (str(f.name).match(/\.\w{2,5}$/)?.[0] || '.bin');
+async function buildPack(btn){
+  if (UI.packBusy) return;
+  const c = packContents(UI.packYm), name = monthName(c.ym), prog = (t, pct) => { const el = $('#packProg'); if (el) el.innerHTML = `<div class="pack-prog"><div class="bar"><i style="width:${Math.round(pct)}%"></i></div><span>${esc(t)}</span></div>`; };
+  UI.packBusy = true; btn.disabled = true;
+  const files = [], used = new Set(), rows = [], ctl = new AbortController();
+  const fname = (dir, d, ext) => { const base = safeName(`${d.date} ${d.dir === 'income' ? (d.customer || d.vendor) : d.vendor} ${Number(d.amount || 0).toFixed(2)}`); let nm = base, i = 2; while (used.has(`${dir}/${nm}${ext}`)) nm = `${base} (${i++})`; used.add(`${dir}/${nm}${ext}`); return `${dir}/${nm}${ext}`; };
+  try {
+    rederive();
+    const all = [...c.exp.map(d => ['קבלות הוצאה', d]), ...c.inc.map(d => ['חשבוניות הכנסה', d])];
+    const steps = all.length + 4; let done = 0;
+    prog('מכין…', 0);
+    await pool(all, 3, ctl, async ([dir, d]) => {
+      let path = '';
+      for (const q of docSources(d)){
+        try {
+          const f = await fetchDocFile(q);
+          if (f.text){ path = fname(dir, d, '.txt'); files.push({ name: path, data: new TextEncoder().encode(`﻿נושא: ${f.text.subject || ''}\nמאת: ${f.text.from || ''}\nתאריך: ${f.text.date || ''}\n\n${f.text.body || ''}`) }); }
+          else { path = fname(dir, d, extOf(f)); files.push({ name: path, data: new Uint8Array(await f.blob.arrayBuffer()) }); }
+          break;
+        } catch (e){ if (isFatal(e)) throw e; }
+      }
+      rows.push({ d, path });
+      prog(`מוריד קבלות: ${++done} מתוך ${all.length}`, done / steps * 100);
+    });
+    // אקסל: הדוח הרגיל של החודש, ועוד גיליון עם כל המסמכים ואיפה הקובץ שלהם בחבילה
+    if (window.XLSX){
+      const wb = buildWorkbook(c.p);
+      const list = rows.sort((a, b) => a.d.date.localeCompare(b.d.date)).map(({ d, path }) => [fmtDateLong(d.date), d.dir === 'income' ? 'הכנסה' : 'הוצאה', d.dir === 'income' ? (d.customer || d.vendor) : d.vendor, DOC_TYPES[d.docType] || '', d.number || '', d.amount, d.vat ?? '', d.currency || 'ILS', d._tx.length ? 'מותאם' : 'ללא תנועה', path || 'אין קובץ שמור']);
+      const ws = XLSX.utils.aoa_to_sheet([['תאריך', 'כיוון', 'ספק / לקוח', 'סוג', 'מספר', 'סכום', 'מע״מ', 'מטבע', 'התאמה', 'הקובץ בחבילה'], ...list]);
+      ws['!cols'] = [11, 8, 26, 16, 12, 12, 10, 7, 11, 50].map(w => ({ wch: w }));
+      XLSX.utils.book_append_sheet(wb, ws, 'מסמכים בחבילה');
+      files.push({ name: `דוח ${name}.xlsx`, data: new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })) });
+    }
+    const reps = [[`דוח חוסרים ${name}.pdf`, () => printHtml(c.p)], [`התאמת הכנסות ${name}.pdf`, () => incomePrintHtml(c.ym)], [`מעמ ${periodLabel(c.vatP).replace(/\//g, '-')}.pdf`, () => vatPrintHtml(c.vatP)]];
+    let pdfFail = 0;
+    for (const [fn, html] of reps){
+      prog(`מכין ${fn.replace(/\.pdf$/, '')}…`, (++done) / steps * 100);
+      try { files.push({ name: fn, data: await htmlToPdf(html()) }); } catch (e){ console.warn('pdf failed', fn, e); pdfFail++; }
+    }
+    const missing = rows.filter(r => !r.path);
+    const readme = [`חבילת סוף חודש: ${name}`, (S.settings.bizNames.split(',')[0] || '').trim(), `הופקה ב-${fmtDateLong(todayISO())} באתר Ka-Ching`, '',
+      `קבלות וחשבוניות הוצאה: ${c.exp.length} (בתיקייה "קבלות הוצאה")`, `חשבוניות הכנסה: ${c.inc.length} (בתיקייה "חשבוניות הכנסה")`, `תנועות בבנק ובאשראי בחודש: ${c.tx}`, '',
+      'בחבילה:', '• דוח חוסרים: תנועות שעדיין חסרה להן חשבונית או קבלה', '• התאמת הכנסות: הכסף שנכנס לבנק מול החשבוניות שהוצאו', '• מע״מ: עסקאות מול תשומות', '• אקסל: כל התנועות והמסמכים, כולל איפה כל קובץ נמצא בחבילה',
+      ...(missing.length ? ['', `מסמכים בלי קובץ שמור (${missing.length}):`, ...missing.map(r => `• ${fmtDateLong(r.d.date)} ${r.d.vendor} ${Number(r.d.amount || 0).toFixed(2)}`)] : [])].join('\r\n');
+    files.unshift({ name: 'קרא אותי.txt', data: new TextEncoder().encode('﻿' + readme) });
+    prog('אורז את הקובץ…', 98);
+    const blob = makeZip(files), url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = `Ka-Ching ${name} לרואת החשבון.zip`; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60e3);
+    prog(`החבילה ירדה למחשב: ${files.length} קבצים${missing.length ? `, ${missing.length === 1 ? 'מסמך אחד' : missing.length + ' מסמכים'} בלי קובץ שמור` : ''}${!window.XLSX ? '. קובץ האקסל לא נוצר (רענן את הדף ונסה שוב)' : ''}${pdfFail ? `. ${pdfFail === 1 ? 'דוח PDF אחד לא נוצר' : pdfFail + ' דוחות PDF לא נוצרו'}, אפשר להוריד אותם מהלשוניות` : ''}.`, 100);
+  } catch (e){
+    prog(errText(e) || 'משהו השתבש בהכנת החבילה. נסה שוב.', 0);
+  } finally { UI.packBusy = false; btn.disabled = false; }
+}
+
 /* ============================== ייצוא ============================== */
 function exportXlsx(){
   if (!window.XLSX){ toast(errText({ code: 'no_xlsx' })); return; }
-  const s = stats();
+  const wb = buildWorkbook(period()), p = period();
+  XLSX.writeFile(wb, `דוח-התאמה-${p.from}-עד-${p.to}.xlsx`);
+}
+function buildWorkbook(p){
+  const s = stats(p);
   const row = t => [fmtDateLong(t.date), t.merchant || '', t.desc, srcOf(t)?.label || '', t.dir === 'in' ? t.amount : -t.amount, t.origAmount ? `${t.origAmount} ${t.origCurrency}` : '', ST[t._status].label, t._docs.map(d => `${DOC_TYPES[d.docType]} ${d.number || ''}`).join(' + ') || t.needReason || ''];
   const head = ['תאריך','בית עסק','תיאור בבנק','חשבון','סכום ₪','סכום מקורי','מצב','מסמכים / הערה'];
   const wb = XLSX.utils.book_new();
@@ -2496,7 +2867,7 @@ function exportXlsx(){
   add('מסמכים ללא תנועה', [['תאריך','ספק','סוג','מספר','סכום','מטבע','כיוון'], ...s.orphans.map(d => [fmtDateLong(d.date), d.vendor, DOC_TYPES[d.docType], d.number, d.amount, d.currency, d.dir === 'income' ? 'הכנסה' : 'הוצאה'])], [11, 26, 16, 12, 12, 8, 10]);
   add('כל התנועות', [head, ...[...s.tx].sort((a, b) => a.date.localeCompare(b.date)).map(row)], W);
   wb.Workbook = { Views: [{ RTL: true }] };
-  XLSX.writeFile(wb, `דוח-התאמה-${s.p.from}-עד-${s.p.to}.xlsx`);
+  return wb;
 }
 function requestText(g){
   const me = (S.settings.bizNames.split(',')[0] || '').trim();
@@ -2545,6 +2916,7 @@ $('#btnScan').addEventListener('click', () => scanGmail(false));
 $('#btnRescan').addEventListener('click', () => scanGmail(true));
 $('#btnMatch').addEventListener('click', runMatch);
 $('#btnExport').addEventListener('click', exportXlsx);
+$('#btnPack')?.addEventListener('click', openPack);
 $('#btnSettings').addEventListener('click', openSettings);
 /* תפריט הצד: מתקפל במחשב, נפתח כמגירה בטלפון. הבחירה לכווץ נשמרת בדפדפן הזה */
 function setSideOpen(open){ document.body.classList.toggle('side-open', open); $('#btnMenu')?.setAttribute('aria-expanded', String(open)); }
@@ -2598,6 +2970,18 @@ document.addEventListener('change', e => {
   setApprRange({ preset: 'custom', from, to });
 });
 document.addEventListener('input', rvDraftCapture);
+// הדבקת צילום מסך או קובץ של קבלה עם Ctrl+V, בכל מקום באתר
+document.addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files || [])].filter(f => /^image\//.test(f.type) || /pdf/.test(f.type) || /\.pdf$/i.test(f.name));
+  if (!files.length) return;
+  e.preventDefault();
+  if (!CAP.me){ toast('כדי להעלות קבלות צריך להתחבר עם Google.'); return; }
+  const d = new Date(), stamp = `${todayISO()} ${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const list = files.map((f, i) => new File([f], f.name && !/^image\.\w+$/.test(f.name) ? f.name : `הדבקה ${stamp}${files.length > 1 ? '-' + (i + 1) : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type, lastModified: d.getTime() + i }));
+  toast(list.length === 1 ? 'הקבלה שהדבקת נקלטת…' : `${list.length} הקבצים שהדבקת נקלטים…`);
+  importDocFiles(list);
+});
+
 document.addEventListener('input', e => { if (e.target.id === 'linkSearch'){ const v = e.target.value; const id = e.target.dataset.tx; clearTimeout(UI.lt); UI.lt = setTimeout(() => { openLink(id, v); const i = $('#linkSearch'); if (i){ i.focus(); i.setSelectionRange(v.length, v.length); } }, 250); } });
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act], [data-txf], [data-mf], [data-df], [data-preset]');
@@ -2610,6 +2994,14 @@ document.addEventListener('click', e => {
   switch (act){
     case 'close-overlay': if (e.target === el) closeModal(); break;
     case 'view-doc': openDocView(el.dataset.d, { name: el.dataset.name }); break;
+    case 'today-tab': closeModal(); switchTab(el.dataset.tab); break;
+    case 'go-vat': { const v = vatDue(); if (v){ S.settings.from = v.p.from; S.settings.to = v.p.to; markDirty('settings'); syncInputs(); renderAll(); } switchTab('vat'); break; }
+    case 'late-list': openLateList(); break;
+    case 'rise-list': openRiseList(); break;
+    case 'late-ign': { S.settings.lateIgnore = { ...(S.settings.lateIgnore || {}), [el.dataset.k]: true }; markDirty('settings'); renderToday(); openLateList(); break; }
+    case 'late-ask': { const x = lateInvoices().find(y => y.k === el.dataset.k); if (x){ const me = (S.settings.bizNames.split(',')[0] || '').trim(); copyText(`שלום,\nעוד לא קיבלנו את החשבונית החודשית של ${monthName(x.month)}.\nאשמח שתשלחו אותה למייל הזה.\nתודה${me ? ',\n' + me : ''}`); } break; }
+    case 'rise-seen': { S.settings.priceSeen = { ...(S.settings.priceSeen || {}), [el.dataset.k]: +el.dataset.to }; markDirty('settings'); renderToday(); openRiseList(); break; }
+    case 'pack-go': buildPack(el); break;
     case 'dv-close': closeDocView(); break;
     case 'dv-over': if (e.target === el) closeDocView(); break;
     case 'dv-dl': dvDownload(); break;
@@ -2747,6 +3139,7 @@ document.addEventListener('click', e => {
       S.settings.bizNames = $('#setBiz').value.trim(); S.settings.aiMode = $('#setMode').value;
       S.settings.maxThreads = Math.max(10, Math.min(2000, parseInt($('#setMax').value) || 300));
       if ($('#setAuto')) S.settings.autoScan = $('#setAuto').checked;
+      if ($('#setVatFreq')){ S.settings.vatFreq = $('#setVatFreq').value; S.settings.vatDay = +$('#setVatDay').value; }
       const rep = $('#setReport'), drv = $('#setDrive');
       const turnOn = !!rep?.checked && S.settings.monthlyReport !== true;
       if (rep){ S.settings.monthlyReport = rep.checked; if (turnOn) S.settings.monthlyReportSince = reportSince(); }
@@ -2762,7 +3155,7 @@ document.addEventListener('click', e => {
         saveChain.then(() => { location.href = `/auth/login?add=${need.join(',')}&hint=${encodeURIComponent(CAP.me.email)}`; });
         break;
       }
-      closeModal(); renderCaps(); renderMail(); toast(turnOn ? `נשמר. דוח החוסרים יישלח אליך ב-${nextReport()?.date || '10 לחודש'}.` : 'ההגדרות נשמרו.'); break;
+      closeModal(); renderCaps(); renderMail(); renderToday(); toast(turnOn ? `נשמר. דוח החוסרים יישלח אליך ב-${nextReport()?.date || '10 לחודש'}.` : 'ההגדרות נשמרו.'); break;
     }
     case 'report-send-now': {
       const ym = el.dataset.month;

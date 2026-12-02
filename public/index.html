@@ -32,6 +32,7 @@
     </div>
     <div class="actions top-actions">
       <button class="btn" id="btnExport" type="button"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>ייצוא לאקסל</span></button>
+      <button class="btn" id="btnPack" type="button" title="כל הקבלות, האקסל והדוחות של חודש, בקובץ אחד"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg><span>חבילה לרו״ח</span></button>
       <button class="btn icon" id="btnSettings" type="button" aria-label="הגדרות" title="הגדרות"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
       <button class="btn primary" id="btnMatch" type="button">בצע התאמה</button>
       <button class="avatar" id="btnAccount" type="button" aria-label="החשבון שלי"><span id="accLetter">?</span><i class="adot" id="accDot"></i></button>
@@ -68,6 +69,7 @@
     <div class="content">
       <div class="page-head" id="pageHead"><h2 id="pageTitle">לוח עבודה</h2><p id="pageDesc">מעלים כאן דפי בנק ואשראי וסורקים את המייל, והאתר מחבר כל תנועה לחשבונית שלה.</p></div>
       <div id="demoBanner"></div>
+      <section class="today" id="todayBar" aria-label="מה חדש"></section>
       <section class="summary" id="summary" aria-label="סיכום"></section>
       <div class="jobs" id="jobs"></div>
 
