@@ -583,3 +583,24 @@ body.ask-open .fab .fab-close{display:block}
   .ask-panel{left:10px;right:10px;width:auto;bottom:84px;max-height:calc(100vh - 120px)}
   body{padding-bottom:84px}
 }
+
+/* הצגת הקבלה */
+.btn[hidden]{display:none}
+.linkbtn{background:none;border:0;padding:0;margin:0;font:inherit;color:var(--accent);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.linkbtn:hover{color:var(--accent-hover,var(--accent))}
+#viewRoot .overlay{z-index:60;padding:3vh 12px}
+.modal.dv{width:min(860px,100%)}
+.modal.dv .modal-h{align-items:flex-start}
+.modal.dv .modal-b{max-height:78vh;padding:12px}
+.dv-info{font-size:12.5px;margin-top:2px}
+.dv-stage{display:flex;flex-direction:column;align-items:center;gap:10px;min-height:120px}
+.dv-msg{padding:28px 12px;text-align:center;color:var(--muted);line-height:1.6;max-width:520px}
+.dv-msg.bad{color:var(--bad)}
+.dv-img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:zoom-in}
+.dv-img.zoom{max-width:none;cursor:zoom-out}
+.dv-page{width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,.08)}
+.dv-mail{width:100%;display:flex;flex-direction:column;gap:8px}
+.dv-mail-h b{font-size:15px}
+.dv-note,.dv-files{font-size:13px}
+.dv-text{white-space:pre-wrap;line-height:1.6;font-size:14px;background:var(--bg,#f6f7f9);border:1px solid var(--line);border-radius:8px;padding:12px;max-height:60vh;overflow:auto;unicode-bidi:plaintext}
+@media print{#viewRoot{display:none}}

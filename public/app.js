@@ -538,8 +538,9 @@ async function importSplitPdf(f, info, ctl){
         const before = new Set(S.docs.map(x => x.id));
         const docs = addDocs(r.result, { origin: 'upload', fileName: `${f.name} · עמוד ${i + 1}`, key: `${f.name}${f.size}${f.lastModified}#${i}` });
         for (const d of docs){
-          if (before.has(d.id)) continue; // מסמך שכבר היה באתר: לא נוגעים בו
-          d.fileName = `${f.name} · עמוד ${i + 1}`;
+          const old = before.has(d.id);
+          if (old && d.fileId) continue; // מסמך שכבר היה באתר עם הקובץ שלו: לא נוגעים בו
+          if (!old) d.fileName = `${f.name} · עמוד ${i + 1}`;
           if (!found.some(x => x.key === d.id)) found.push({ key: d.id, page: i, doc: { date: d.date, vendor: d.vendor, amount: d.amount, dir: d.dir } });
         }
         added += docs.length;
@@ -556,7 +557,7 @@ async function importSplitPdf(f, info, ctl){
     jobs.doc.label = 'שומר את המסמכים'; renderJobs();
     try {
       const fin = await api('/pdf/finish', { method: 'POST', signal: ctl.signal, body: { id: info.id, drive: driveOn(), docs: found } });
-      for (const [k, v] of Object.entries(fin.files || {})){ const d = S.docs.find(x => x.id === k); if (d && v?.id){ d.fileId = v.id; d.fileUrl = v.url; } }
+      for (const [k, v] of Object.entries(fin.files || {})){ const d = S.docs.find(x => x.id === k); if (d && v?.id && !d.fileId){ d.fileId = v.id; d.fileUrl = v.url; } }
       if (fin.driveError) UI.driveErr = fin.driveError;
     } catch (e){ if (isFatal(e)) throw e; }
   }
@@ -1240,8 +1241,8 @@ function renderBank(){
   const shown = list.slice(0, UI.txLimit);
   $('#txList').innerHTML = shown.map(t => {
     const src = srcOf(t);
-    const docs = t._docs.map(d => DOC_TYPES[d.docType]).join(' + ');
-    const sub = [t.merchant && t.merchant !== t.desc ? esc(t.desc) : '', src ? esc(src.label) : '', t.origAmount ? `<span class="num">${esc(fmtMoney(t.origAmount, t.origCurrency))}</span>` : '', docs ? `מסמך: ${esc(docs)}` : (reasonOf(t) && t._status !== 'missing' ? esc(reasonOf(t)) : '')].filter(Boolean).join(' · ');
+    const docs = t._docs.map(d => canView(d) ? `<button class="linkbtn" data-act="view-doc" data-d="${d.id}" type="button">${esc(DOC_TYPES[d.docType])}</button>` : esc(DOC_TYPES[d.docType])).join(' + ');
+    const sub = [t.merchant && t.merchant !== t.desc ? esc(t.desc) : '', src ? esc(src.label) : '', t.origAmount ? `<span class="num">${esc(fmtMoney(t.origAmount, t.origCurrency))}</span>` : '', docs ? `מסמך: ${docs}` : (reasonOf(t) && t._status !== 'missing' ? esc(reasonOf(t)) : '')].filter(Boolean).join(' · ');
     return `<li class="row st-${t._status}"><span class="d">${fmtDate(t.date)}</span><span class="n">${esc(t.merchant || t.desc)}</span><span class="a num ${t.dir === 'in' ? 'in' : ''}">${esc(money(t))}</span><span class="sub">${sub}</span><span class="x">${chip(t._status)}<button class="iconbtn" data-act="tx" data-id="${t.id}" aria-label="פעולות על התנועה" type="button">⋯</button></span></li>`;
   }).join('') + (list.length > shown.length ? `<li><button class="more" data-act="more" data-what="tx" type="button">הצג עוד ${Math.min(150, list.length - shown.length)} מתוך ${list.length - shown.length} שנותרו</button></li>` : '');
 }
@@ -1279,10 +1280,139 @@ function renderDocs(){
   const shown = list.slice(0, UI.docLimit);
   $('#docList').innerHTML = pendLi + shown.map(d => {
     const matched = d._tx.length;
-    const sub = [`<span class="chip type">${DOC_TYPES[d.docType]}</span>`, d.number ? `מס׳ ${esc(d.number)}` : '', d.dir === 'income' ? 'הכנסה (הוצאת אתה)' : '', d.exempt ? 'עוסק פטור' : '', d.linkOnly ? 'קישור בלבד' : '', d.origin === 'upload' ? 'הועלה ידנית' : (d.viewUrl ? `<a href="${esc(d.viewUrl)}" target="_blank" rel="noopener">מייל</a>` : 'מהמייל'), d.fileUrl ? `<a href="${esc(d.fileUrl)}" target="_blank" rel="noopener">הקובץ</a>` : ''].filter(Boolean).join(' · ');
+    const sub = [`<span class="chip type">${DOC_TYPES[d.docType]}</span>`, d.number ? `מס׳ ${esc(d.number)}` : '', d.dir === 'income' ? 'הכנסה (הוצאת אתה)' : '', d.exempt ? 'עוסק פטור' : '', d.linkOnly ? 'קישור בלבד' : '', d.origin === 'upload' ? 'הועלה ידנית' : (d.viewUrl ? `<a href="${esc(d.viewUrl)}" target="_blank" rel="noopener">מייל</a>` : 'מהמייל'), viewBtn(d, 'הצג את הקבלה')].filter(Boolean).join(' · ');
     return `<li class="row ${matched ? 'st-complete' : ''}"><span class="d">${fmtDate(d.date)}</span><span class="n">${esc(d.vendor)}</span><span class="a num">${esc(fmtMoney(d.amount, d.currency))}</span><span class="sub">${sub}</span><span class="x">${matched ? '<span class="chip ok">מותאם</span>' : '<span class="chip muted">ללא תנועה</span>'}<button class="iconbtn" data-act="doc" data-id="${d.id}" aria-label="עריכת המסמך" type="button">⋯</button></span></li>`;
   }).join('') + (list.length > shown.length ? `<li><button class="more" data-act="more" data-what="doc" type="button">הצג עוד</button></li>` : '');
 }
+/* ============================== הצגת הקבלה עצמה ============================== */
+// הקובץ נלקח מ-Google Drive (אם נשמר שם) או ישירות מהמייל. קבלה שהועלתה כשהשמירה ב-Drive הייתה כבויה לא נשמרה בשום מקום
+const canView = d => !!(d && (d.fileId || d.emailId));
+const viewBtn = (d, label = 'הצג את הקבלה') => canView(d) ? `<button class="linkbtn" data-act="view-doc" data-d="${d.id}" type="button">${label}</button>` : '';
+const dvCache = new Map();
+let dvSeq = 0, dvUrls = [], pdfjsP = null;
+function loadPdfJs(){
+  if (!pdfjsP) pdfjsP = import('/vendor/pdfjs/legacy/build/pdf.min.mjs')
+    .then(m => { m.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/legacy/build/pdf.worker.min.mjs'; return m; })
+    .catch(e => { pdfjsP = null; throw e; });
+  return pdfjsP;
+}
+async function fetchDocFile(q){
+  const key = new URLSearchParams(q).toString();
+  if (dvCache.has(key)) return dvCache.get(key);
+  let r;
+  try { r = await fetch('/api/doc-file?' + key, { credentials: 'same-origin', headers: { 'x-app': 'reconcile' } }); }
+  catch { throw { code: 'offline' }; }
+  if (!r.ok){
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401){ showLogin(j.missing || []); throw { code: 'not_logged_in' }; }
+    throw { code: j.error || 'server_error', status: r.status };
+  }
+  const type = (r.headers.get('content-type') || '').split(';')[0].trim();
+  const out = type === 'application/json' ? await r.json()
+    : { blob: await r.blob(), mime: type, name: decodeURIComponent((r.headers.get('content-disposition') || '').match(/filename\*=UTF-8''([^;]+)/)?.[1] || 'receipt') };
+  dvCache.set(key, out);
+  if (dvCache.size > 30) dvCache.delete(dvCache.keys().next().value);
+  return out;
+}
+function dvErr(e){
+  switch (e?.code){
+    case 'not_found': return 'הקובץ לא נמצא. ייתכן שנמחק מ-Google Drive או מהמייל.';
+    case 'no_drive_scope': return 'אין לאתר הרשאה לקרוא מ-Google Drive. פתח "הגדרות", סמן שמירה ב-Drive ולחץ "שמור" כדי לאשר מחדש.';
+    case 'drive_api_disabled': return 'Google Drive לא מופעל בחשבון Google של האתר. (למנהל: להפעיל את Drive API ב-Google Cloud)';
+    case 'too_big': return 'הקובץ גדול מדי להצגה באתר. אפשר לפתוח אותו ב-Drive או במייל.';
+    default: return errText(e) || 'לא הצלחתי לטעון את הקבלה. נסה שוב.';
+  }
+}
+function viewRoot(){
+  let r = $('#viewRoot');
+  if (!r){ r = document.createElement('div'); r.id = 'viewRoot'; document.body.appendChild(r); }
+  return r;
+}
+function closeDocView(){
+  dvSeq++;
+  viewRoot().innerHTML = '';
+  for (const u of dvUrls) URL.revokeObjectURL(u);
+  dvUrls = []; UI.dvFile = null;
+}
+async function openDocView(id, opt = {}){
+  const d = S.docs.find(x => x.id === id); if (!d) return;
+  const seq = ++dvSeq;
+  const info = [`${DOC_TYPES[d.docType] || 'מסמך'}${d.number ? ' ' + d.number : ''}`, d.date ? fmtDateLong(d.date) : '', d.dir === 'income' ? 'הכנסה' : ''].filter(Boolean).join(' · ');
+  const foot = [
+    `<button class="btn small" data-act="dv-dl" type="button" id="dvDl" hidden>הורד את הקובץ</button>`,
+    d.fileUrl ? `<a class="btn small" href="${esc(d.fileUrl)}" target="_blank" rel="noopener">פתח ב-Drive</a>` : '',
+    d.viewUrl ? `<a class="btn small" href="${esc(d.viewUrl)}" target="_blank" rel="noopener">פתח את המייל</a>` : '',
+    `<button class="btn small primary" data-act="dv-close" type="button">סגור</button>`].join('');
+  viewRoot().innerHTML = `<div class="overlay dv-over" data-act="dv-over"><div class="modal dv" role="dialog" aria-modal="true" aria-label="הקבלה">
+    <div class="modal-h"><div><h3>${esc(d.vendor)} · <span class="num">${esc(fmtMoney(d.amount, d.currency))}</span></h3><div class="muted dv-info">${esc(info)}</div></div><button class="iconbtn" data-act="dv-close" aria-label="סגור" type="button">×</button></div>
+    <div class="modal-b"><div class="dv-stage" id="dvStage"><div class="dv-msg">טוען את הקבלה...</div></div></div>
+    <div class="modal-f">${foot}</div></div></div>`;
+  const stage = () => seq === dvSeq ? $('#dvStage') : null;
+  const show = html => { const st = stage(); if (st) st.innerHTML = html; };
+  // מאיפה לקחת: קובץ מסוים מהמייל, קובץ ב-Drive, הקובץ שבמייל, או גוף המייל
+  const tries = [];
+  if (opt.name && d.emailId) tries.push({ emailId: d.emailId, name: opt.name });
+  else {
+    if (d.fileId) tries.push({ fileId: d.fileId });
+    if (d.emailId) tries.push({ emailId: d.emailId, ...(d.fileName ? { name: d.fileName } : {}) });
+  }
+  if (!tries.length){
+    return show(`<div class="dv-msg">הצילום של הקבלה הזו לא נשמר, כי היא הועלתה כשהשמירה ב-Google Drive הייתה כבויה.<br>${driveOn()
+      ? 'אם תעלה את הקובץ שוב, הוא יישמר ויוצג כאן. מסמך כפול לא ייווצר.'
+      : 'כדי שכל צילום יישמר ויוצג כאן, הפעל בהגדרות את השמירה ב-Google Drive. אחר כך אפשר להעלות את הקובץ הזה שוב, ומסמך כפול לא ייווצר.'}</div>`);
+  }
+  let f = null, err = null;
+  for (const q of tries){
+    try { f = await fetchDocFile(q); break; }
+    catch (e){ err = e; if (isFatal(e)) break; }
+  }
+  if (!stage()) return;
+  if (!f) return show(`<div class="dv-msg bad">${esc(dvErr(err))}</div>`);
+  if (f.text){
+    const t = f.text;
+    return show(`<div class="dv-mail"><div class="dv-mail-h"><b>${esc(t.subject || '(בלי נושא)')}</b><div class="muted">${esc(t.from || '')}${t.date ? ' · ' + fmtDateLong(t.date.slice(0, 10)) : ''}</div></div>
+      <div class="dv-note muted">הקבלה הזו כתובה בתוך המייל עצמו. זה התוכן שלו:</div>
+      ${t.files?.length ? `<div class="dv-files">קבצים במייל: ${t.files.map(n => `<button class="linkbtn" data-act="view-doc" data-d="${d.id}" data-name="${esc(n)}" type="button">${esc(n)}</button>`).join(' · ')}</div>` : ''}
+      <div class="dv-text">${esc(t.body || '')}</div></div>`);
+  }
+  UI.dvFile = f;
+  const dl = $('#dvDl'); if (dl) dl.hidden = false;
+  const url = URL.createObjectURL(f.blob); dvUrls.push(url);
+  if (f.mime.startsWith('image/')){
+    show(`<img class="dv-img" id="dvImg" src="${url}" alt="הקבלה" data-act="dv-zoom">`);
+    const img = $('#dvImg');
+    if (img) img.onerror = () => show(`<div class="dv-msg">הדפדפן לא מצליח להציג את סוג התמונה הזה (${esc(f.mime)}). לחץ "הורד את הקובץ".</div>`);
+    return;
+  }
+  if (f.mime !== 'application/pdf') return show(`<div class="dv-msg">אי אפשר להציג את הקובץ הזה באתר. לחץ "הורד את הקובץ".</div>`);
+  try {
+    const lib = await loadPdfJs();
+    const pdf = await lib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()), isEvalSupported: false, disableFontFace: true, cMapUrl: '/vendor/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' }).promise;
+    const st = stage(); if (!st){ pdf.destroy(); return; }
+    st.innerHTML = '';
+    const n = Math.min(pdf.numPages, 15), w = Math.max(280, st.clientWidth || 600), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (let i = 1; i <= n; i++){
+      const page = await pdf.getPage(i);
+      const box = stage(); if (!box){ pdf.destroy(); return; }
+      const vp = page.getViewport({ scale: (w / page.getViewport({ scale: 1 }).width) * dpr });
+      const c = document.createElement('canvas');
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height); c.className = 'dv-page';
+      box.appendChild(c);
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    }
+    if (pdf.numPages > n) stage()?.insertAdjacentHTML('beforeend', `<div class="dv-msg">מוצגים ${n} העמודים הראשונים מתוך ${pdf.numPages}. את הקובץ המלא אפשר להוריד.</div>`);
+    pdf.destroy();
+  } catch (e){
+    console.warn('pdf view failed', e);
+    show(`<div class="dv-msg">לא הצלחתי להציג את ה-PDF באתר. לחץ "הורד את הקובץ" כדי לפתוח אותו.</div>`);
+  }
+}
+function dvDownload(){
+  const f = UI.dvFile; if (!f?.blob) return;
+  const url = URL.createObjectURL(f.blob); dvUrls.push(url);
+  const a = document.createElement('a'); a.href = url; a.download = f.name || 'receipt'; document.body.appendChild(a); a.click(); a.remove();
+}
+
 /* ============================== ממתינות לאישור ============================== */
 // כל מסמך חדש (מהמייל או מהעלאה) מחכה כאן. רק אחרי אישור הוא נכנס להתאמה ולדוח.
 const DEFAULT_CATS = ['דלק', 'רכב', 'תקשורת', 'תוכנה ומנויים', 'ציוד משרדי', 'שירותים מקצועיים', 'חשמל ומים', 'שכירות', 'כיבוד', 'פרסום', 'נסיעות', 'אחר'];
@@ -1310,7 +1440,7 @@ function reviewCard(d){
   const curs = [...new Set(['ILS', 'USD', 'EUR', 'GBP', cur])].map(c => [c, c === 'ILS' ? '₪ שקל' : c]);
   const m = d.emailId ? S.emails.find(e => e.id === d.emailId) : null;
   const src = (d.origin === 'upload' ? `הועלה ידנית${d.fileName ? ` · ${esc(d.fileName)}` : ''}`
-    : `מהמייל${m ? ` · ${esc(m.from)}` : ''}${d.viewUrl ? ` · <a href="${esc(d.viewUrl)}" target="_blank" rel="noopener">פתח את המייל</a>` : ''}`) + driveLink(d);
+    : `מהמייל${m ? ` · ${esc(m.from)}` : ''}${d.viewUrl ? ` · <a href="${esc(d.viewUrl)}" target="_blank" rel="noopener">פתח את המייל</a>` : ''}`) + (canView(d) ? ' · ' + viewBtn(d) : '');
   const dup = findDup(d);
   const exempt = dr.exempt ?? d.exempt;
   return `<article class="rv" data-id="${d.id}">
@@ -1923,7 +2053,7 @@ function closeModal(){ $('#modalRoot').innerHTML = ''; }
 function openTx(id){
   const t = S.tx.find(x => x.id === id); if (!t) return;
   const src = srcOf(t);
-  const docs = t._docs.map(d => { const l = S.links.find(x => x.t === t.id && x.d === d.id); return `<div class="cand"><b>${esc(d.vendor)}</b><span class="num">${esc(fmtMoney(d.amount, d.currency))}</span><button class="btn small danger" data-act="unlink" data-t="${t.id}" data-d="${d.id}" type="button">נתק</button><span class="sub">${DOC_TYPES[d.docType]} ${d.number ? '#' + esc(d.number) : ''} · ${fmtDateLong(d.date)} · ${esc(l?.by === 'manual' ? 'קושר ידנית' : l?.reason || '')}</span></div>`; }).join('');
+  const docs = t._docs.map(d => { const l = S.links.find(x => x.t === t.id && x.d === d.id); return `<div class="cand"><b>${esc(d.vendor)}</b><span class="num">${esc(fmtMoney(d.amount, d.currency))}</span>${canView(d) ? `<button class="btn small" data-act="view-doc" data-d="${d.id}" type="button">הצג</button>` : ''}<button class="btn small danger" data-act="unlink" data-t="${t.id}" data-d="${d.id}" type="button">נתק</button><span class="sub">${DOC_TYPES[d.docType]} ${d.number ? '#' + esc(d.number) : ''} · ${fmtDateLong(d.date)} · ${esc(l?.by === 'manual' ? 'קושר ידנית' : l?.reason || '')}</span></div>`; }).join('');
   modal(t.merchant || t.desc, `
     <div class="grid2"><div><div class="muted" style="font-size:12.5px">תאריך</div><div class="num">${fmtDateLong(t.date)}${t.chargeDate ? ` · חיוב ${fmtDateLong(t.chargeDate)}` : ''}</div></div><div><div class="muted" style="font-size:12.5px">סכום</div><div class="num">${esc(money(t))}${t.origAmount ? ` (${esc(fmtMoney(t.origAmount, t.origCurrency))})` : ''}</div></div>
     <div><div class="muted" style="font-size:12.5px">תיאור בבנק</div><div>${esc(t.desc)}</div></div><div><div class="muted" style="font-size:12.5px">חשבון</div><div>${esc(src?.label || '')}</div></div></div>
@@ -1967,7 +2097,7 @@ function openDoc(id){
       <div class="field"><label for="de">&nbsp;</label><label style="flex-direction:row;align-items:center;gap:6px;font-size:14px;color:var(--ink)"><input type="checkbox" id="de" ${d.exempt ? 'checked' : ''}> הספק עוסק פטור</label></div>
     </div>
     ${d.desc ? `<div class="muted">${esc(d.desc)}</div>` : ''}
-    <div class="muted" style="font-size:12.5px">${d.origin === 'upload' ? 'הועלה ידנית: ' + esc(d.fileName || '') : 'מהמייל'}${d.viewUrl ? ` · <a href="${esc(d.viewUrl)}" target="_blank" rel="noopener">פתח את המייל</a>` : ''}${driveLink(d)}</div>
+    <div class="muted" style="font-size:12.5px">${d.origin === 'upload' ? 'הועלה ידנית: ' + esc(d.fileName || '') : 'מהמייל'}${d.viewUrl ? ` · <a href="${esc(d.viewUrl)}" target="_blank" rel="noopener">פתח את המייל</a>` : ''}${driveLink(d)}${canView(d) ? ' · ' + viewBtn(d) : d.origin === 'upload' ? ' · הצילום לא נשמר (השמירה ב-Drive הייתה כבויה)' : ''}</div>
     <div><div class="muted" style="font-size:12.5px;margin-bottom:6px">תנועות מקושרות</div>${txs || '<div class="muted">אין</div>'}</div>`,
     `<button class="btn primary" data-act="save-doc" data-id="${d.id}" type="button">שמור</button><button class="btn danger" data-act="del-doc" data-id="${d.id}" type="button">מחק מסמך</button>`);
 }
@@ -2263,7 +2393,7 @@ for (const id of ['#pFrom', '#pTo']) $(id).addEventListener('change', () => {
   markDirty('settings'); renderAll();
 });
 for (const b of $$('.tab')) b.addEventListener('click', () => switchTab(b.dataset.tab));
-document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if ($('#modalRoot').innerHTML) closeModal(); else if (document.body.classList.contains('side-open')) setSideOpen(false); else if (!$('#askPanel').classList.contains('hidden')) setAsk(false); });
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if ($('#viewRoot')?.innerHTML) closeDocView(); else if ($('#modalRoot').innerHTML) closeModal(); else if (document.body.classList.contains('side-open')) setSideOpen(false); else if (!$('#askPanel').classList.contains('hidden')) setAsk(false); });
 // שומרים טיוטה של מה שהקלדת בכרטיסי האישור, כדי שרענון של המסך לא ימחק אותה
 function rvDraftCapture(e){
   const f = e.target.dataset?.f, card = e.target.closest?.('#tab-review .rv');
@@ -2286,6 +2416,11 @@ document.addEventListener('click', e => {
   const act = el.dataset.act, id = el.dataset.id;
   switch (act){
     case 'close-overlay': if (e.target === el) closeModal(); break;
+    case 'view-doc': openDocView(el.dataset.d, { name: el.dataset.name }); break;
+    case 'dv-close': closeDocView(); break;
+    case 'dv-over': if (e.target === el) closeDocView(); break;
+    case 'dv-dl': dvDownload(); break;
+    case 'dv-zoom': el.classList.toggle('zoom'); break;
     case 'close': closeModal(); break;
     case 'logout': logout(); break;
     case 'clear-demo': clearDemo(); rederive(); renderAll(); break;
