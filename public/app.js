@@ -1269,8 +1269,11 @@ function whenText(ts){
   const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   return ymd(d) === ymd(now) ? `היום ב-${hm}` : ymd(d) === ymd(y) ? `אתמול ב-${hm}` : `ב-${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
 }
+// השם בברכה: מה שכתוב בהגדרות. אחרת השם מחשבון Google, אבל לא שם כללי של תיבת משרד (מזכירות, משרד, office וכו')
 function greetText(){
-  const h = new Date().getHours(), first = str(CAP.me?.name).split(/\s+/)[0];
+  const own = str(S.settings.greetName), g = str(CAP.me?.name);
+  const generic = /מזכירות|משרד|הנהלה|חשבונות|קבלה|לקוחות|office|info|admin|account|billing|support|team|mail/i.test(g);
+  const h = new Date().getHours(), first = own || (generic ? '' : g.split(/\s+/)[0]);
   return `${h < 5 ? 'לילה טוב' : h < 12 ? 'בוקר טוב' : h < 17 ? 'צהריים טובים' : h < 22 ? 'ערב טוב' : 'לילה טוב'}${first ? ' ' + first : ''}`;
 }
 function whatsNew(){
@@ -2483,6 +2486,7 @@ function openSettings(){
     ${CAP.me ? `<div class="status-list">${capsItems().map(capLine).join('')}</div>
     <div class="actions"><a class="btn small" href="/auth/login?consent=1&hint=${encodeURIComponent(CAP.me.email)}">התחבר מחדש ל-Google</a><button class="btn small" data-act="logout" type="button">התנתק</button></div>` : ''}
     ${CAP.me ? reportSettingsHtml() + driveSettingsHtml() : ''}
+    <div class="field"><label for="setGreet">איך לפנות אליך בברכה בלוח העבודה (לא חובה)</label><input type="text" id="setGreet" value="${esc(s.greetName || '')}" placeholder="לדוגמה: איציק"></div>
     <div class="field"><label for="setBiz">שמות העסק והבעלים, מופרדים בפסיק. כך Claude מזהה חשבוניות שאתה הוצאת ללקוחות.</label><input type="text" id="setBiz" value="${esc(s.bizNames)}" placeholder="לדוגמה: שטיינברג שמאות מקרקעין, שלום שטיינברג"></div>
     <div class="field"><label for="setMode">מצב AI</label><select id="setMode"><option value="fast" ${s.aiMode !== 'precise' ? 'selected' : ''}>מהיר וזול: מתאים לרוב החשבוניות</option><option value="precise" ${s.aiMode === 'precise' ? 'selected' : ''}>מדויק: מודל חזק יותר. איטי ויקר יותר</option></select></div>
     <label class="chk"><input type="checkbox" id="setAuto" ${s.autoScan !== false ? 'checked' : ''}> סרוק את המייל אוטומטית, כל שעתיים כשהאתר פתוח</label>
@@ -3137,6 +3141,7 @@ document.addEventListener('click', e => {
     case 'vat-period': { const x = vatPresets()[el.dataset.kind]; if (x){ S.settings.from = x.from; S.settings.to = x.to; markDirty('settings'); syncInputs(); renderAll(); } break; }
     case 'save-settings': {
       S.settings.bizNames = $('#setBiz').value.trim(); S.settings.aiMode = $('#setMode').value;
+      if ($('#setGreet')) S.settings.greetName = $('#setGreet').value.trim().slice(0, 40);
       S.settings.maxThreads = Math.max(10, Math.min(2000, parseInt($('#setMax').value) || 300));
       if ($('#setAuto')) S.settings.autoScan = $('#setAuto').checked;
       if ($('#setVatFreq')){ S.settings.vatFreq = $('#setVatFreq').value; S.settings.vatDay = +$('#setVatDay').value; }
