@@ -247,6 +247,9 @@ app.use('/vendor/pdfjs', express.static(path.join(__dirname, 'node_modules', 'pd
   maxAge: '7d', index: false,
   setHeaders: (res, file) => { if (file.endsWith('.mjs')) res.setHeader('Content-Type', 'text/javascript; charset=utf-8'); }
 }));
+// ליצירת קובצי PDF בדפדפן (חבילת סוף החודש לרואת החשבון)
+app.use('/vendor/html2canvas', express.static(path.join(__dirname, 'node_modules', 'html2canvas', 'dist'), { maxAge: '7d', index: false }));
+app.use('/vendor/pdf-lib', express.static(path.join(__dirname, 'node_modules', 'pdf-lib', 'dist'), { maxAge: '7d', index: false }));
 app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html', maxAge: '10m' }));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
