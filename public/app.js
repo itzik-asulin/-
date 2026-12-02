@@ -1311,7 +1311,7 @@ async function fetchDocFile(q){
   const out = type === 'application/json' ? await r.json()
     : { blob: await r.blob(), mime: type, name: decodeURIComponent((r.headers.get('content-disposition') || '').match(/filename\*=UTF-8''([^;]+)/)?.[1] || 'receipt') };
   dvCache.set(key, out);
-  if (dvCache.size > 30) dvCache.delete(dvCache.keys().next().value);
+  if (dvCache.size > 40) dvCache.delete(dvCache.keys().next().value);
   return out;
 }
 function dvErr(e){
@@ -1334,33 +1334,23 @@ function closeDocView(){
   for (const u of dvUrls) URL.revokeObjectURL(u);
   dvUrls = []; UI.dvFile = null;
 }
-async function openDocView(id, opt = {}){
-  const d = S.docs.find(x => x.id === id); if (!d) return;
-  const seq = ++dvSeq;
-  const info = [`${DOC_TYPES[d.docType] || 'מסמך'}${d.number ? ' ' + d.number : ''}`, d.date ? fmtDateLong(d.date) : '', d.dir === 'income' ? 'הכנסה' : ''].filter(Boolean).join(' · ');
-  const foot = [
-    `<button class="btn small" data-act="dv-dl" type="button" id="dvDl" hidden>הורד את הקובץ</button>`,
-    d.fileUrl ? `<a class="btn small" href="${esc(d.fileUrl)}" target="_blank" rel="noopener">פתח ב-Drive</a>` : '',
-    d.viewUrl ? `<a class="btn small" href="${esc(d.viewUrl)}" target="_blank" rel="noopener">פתח את המייל</a>` : '',
-    `<button class="btn small primary" data-act="dv-close" type="button">סגור</button>`].join('');
-  viewRoot().innerHTML = `<div class="overlay dv-over" data-act="dv-over"><div class="modal dv" role="dialog" aria-modal="true" aria-label="הקבלה">
-    <div class="modal-h"><div><h3>${esc(d.vendor)} · <span class="num">${esc(fmtMoney(d.amount, d.currency))}</span></h3><div class="muted dv-info">${esc(info)}</div></div><button class="iconbtn" data-act="dv-close" aria-label="סגור" type="button">×</button></div>
-    <div class="modal-b"><div class="dv-stage" id="dvStage"><div class="dv-msg">טוען את הקבלה...</div></div></div>
-    <div class="modal-f">${foot}</div></div></div>`;
-  const stage = () => seq === dvSeq ? $('#dvStage') : null;
+// מאיפה לקחת את הקובץ: קובץ מסוים מהמייל, קובץ ב-Drive, הקובץ שבמייל, או גוף המייל
+function docSources(d, name){
+  if (name && d.emailId) return [{ emailId: d.emailId, name }];
+  const out = [];
+  if (d.fileId) out.push({ fileId: d.fileId });
+  if (d.emailId) out.push({ emailId: d.emailId, ...(d.fileName ? { name: d.fileName } : {}) });
+  return out;
+}
+const PDF_OPTS = { isEvalSupported: false, disableFontFace: true, cMapUrl: '/vendor/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' };
+const NO_FILE_MSG = () => `הצילום של הקבלה הזו לא נשמר, כי היא הועלתה כשהשמירה ב-Google Drive הייתה כבויה.<br>${driveOn()
+  ? 'אם תעלה את הקובץ שוב, הוא יישמר ויוצג כאן. מסמך כפול לא ייווצר.'
+  : 'כדי שכל צילום יישמר ויוצג כאן, הפעל בהגדרות את השמירה ב-Google Drive. אחר כך אפשר להעלות את הקובץ הזה שוב, ומסמך כפול לא ייווצר.'}`;
+// מציג את הקבלה בתוך stage() (פונקציה שמחזירה את האלמנט, או null אם החלון נסגר בינתיים)
+async function showDocIn(d, stage, opt = {}){
   const show = html => { const st = stage(); if (st) st.innerHTML = html; };
-  // מאיפה לקחת: קובץ מסוים מהמייל, קובץ ב-Drive, הקובץ שבמייל, או גוף המייל
-  const tries = [];
-  if (opt.name && d.emailId) tries.push({ emailId: d.emailId, name: opt.name });
-  else {
-    if (d.fileId) tries.push({ fileId: d.fileId });
-    if (d.emailId) tries.push({ emailId: d.emailId, ...(d.fileName ? { name: d.fileName } : {}) });
-  }
-  if (!tries.length){
-    return show(`<div class="dv-msg">הצילום של הקבלה הזו לא נשמר, כי היא הועלתה כשהשמירה ב-Google Drive הייתה כבויה.<br>${driveOn()
-      ? 'אם תעלה את הקובץ שוב, הוא יישמר ויוצג כאן. מסמך כפול לא ייווצר.'
-      : 'כדי שכל צילום יישמר ויוצג כאן, הפעל בהגדרות את השמירה ב-Google Drive. אחר כך אפשר להעלות את הקובץ הזה שוב, ומסמך כפול לא ייווצר.'}</div>`);
-  }
+  const tries = docSources(d, opt.name);
+  if (!tries.length) return show(`<div class="dv-msg">${NO_FILE_MSG()}</div>`);
   let f = null, err = null;
   for (const q of tries){
     try { f = await fetchDocFile(q); break; }
@@ -1375,22 +1365,21 @@ async function openDocView(id, opt = {}){
       ${t.files?.length ? `<div class="dv-files">קבצים במייל: ${t.files.map(n => `<button class="linkbtn" data-act="view-doc" data-d="${d.id}" data-name="${esc(n)}" type="button">${esc(n)}</button>`).join(' · ')}</div>` : ''}
       <div class="dv-text">${esc(t.body || '')}</div></div>`);
   }
-  UI.dvFile = f;
-  const dl = $('#dvDl'); if (dl) dl.hidden = false;
+  opt.onFile?.(f);
   const url = URL.createObjectURL(f.blob); dvUrls.push(url);
   if (f.mime.startsWith('image/')){
-    show(`<img class="dv-img" id="dvImg" src="${url}" alt="הקבלה" data-act="dv-zoom">`);
-    const img = $('#dvImg');
-    if (img) img.onerror = () => show(`<div class="dv-msg">הדפדפן לא מצליח להציג את סוג התמונה הזה (${esc(f.mime)}). לחץ "הורד את הקובץ".</div>`);
+    show(`<img class="dv-img" src="${url}" alt="הקבלה" data-act="dv-zoom">`);
+    const img = stage()?.querySelector('img');
+    if (img) img.onerror = () => show(`<div class="dv-msg">הדפדפן לא מצליח להציג את סוג התמונה הזה (${esc(f.mime)}). אפשר להוריד את הקובץ.</div>`);
     return;
   }
-  if (f.mime !== 'application/pdf') return show(`<div class="dv-msg">אי אפשר להציג את הקובץ הזה באתר. לחץ "הורד את הקובץ".</div>`);
+  if (f.mime !== 'application/pdf') return show(`<div class="dv-msg">אי אפשר להציג את הקובץ הזה באתר. אפשר להוריד אותו.</div>`);
   try {
     const lib = await loadPdfJs();
-    const pdf = await lib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()), isEvalSupported: false, disableFontFace: true, cMapUrl: '/vendor/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/' }).promise;
+    const pdf = await lib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()), ...PDF_OPTS }).promise;
     const st = stage(); if (!st){ pdf.destroy(); return; }
     st.innerHTML = '';
-    const n = Math.min(pdf.numPages, 15), w = Math.max(280, st.clientWidth || 600), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const n = Math.min(pdf.numPages, 15), w = Math.max(280, st.clientWidth - 4 || 600), dpr = Math.min(window.devicePixelRatio || 1, 2);
     for (let i = 1; i <= n; i++){
       const page = await pdf.getPage(i);
       const box = stage(); if (!box){ pdf.destroy(); return; }
@@ -1404,8 +1393,24 @@ async function openDocView(id, opt = {}){
     pdf.destroy();
   } catch (e){
     console.warn('pdf view failed', e);
-    show(`<div class="dv-msg">לא הצלחתי להציג את ה-PDF באתר. לחץ "הורד את הקובץ" כדי לפתוח אותו.</div>`);
+    show(`<div class="dv-msg">לא הצלחתי להציג את ה-PDF באתר. אפשר להוריד אותו ולפתוח אותו במחשב.</div>`);
   }
+}
+async function openDocView(id, opt = {}){
+  const d = S.docs.find(x => x.id === id); if (!d) return;
+  const seq = ++dvSeq;
+  const info = [`${DOC_TYPES[d.docType] || 'מסמך'}${d.number ? ' ' + d.number : ''}`, d.date ? fmtDateLong(d.date) : '', d.dir === 'income' ? 'הכנסה' : ''].filter(Boolean).join(' · ');
+  const foot = [
+    `<button class="btn small" data-act="dv-dl" type="button" id="dvDl" hidden>הורד את הקובץ</button>`,
+    d.fileUrl ? `<a class="btn small" href="${esc(d.fileUrl)}" target="_blank" rel="noopener">פתח ב-Drive</a>` : '',
+    d.viewUrl ? `<a class="btn small" href="${esc(d.viewUrl)}" target="_blank" rel="noopener">פתח את המייל</a>` : '',
+    `<button class="btn small primary" data-act="dv-close" type="button">סגור</button>`].join('');
+  viewRoot().innerHTML = `<div class="overlay dv-over" data-act="dv-over"><div class="modal dv" role="dialog" aria-modal="true" aria-label="הקבלה">
+    <div class="modal-h"><div><h3>${esc(d.vendor)} · <span class="num">${esc(fmtMoney(d.amount, d.currency))}</span></h3><div class="muted dv-info">${esc(info)}</div></div><button class="iconbtn" data-act="dv-close" aria-label="סגור" type="button">×</button></div>
+    <div class="modal-b"><div class="dv-stage" id="dvStage"><div class="dv-msg">טוען את הקבלה...</div></div></div>
+    <div class="modal-f">${foot}</div></div></div>`;
+  const stage = () => seq === dvSeq ? $('#dvStage') : null;
+  await showDocIn(d, stage, { name: opt.name, onFile: f => { UI.dvFile = f; const dl = $('#dvDl'); if (dl) dl.hidden = false; } });
 }
 function dvDownload(){
   const f = UI.dvFile; if (!f?.blob) return;
@@ -1465,14 +1470,181 @@ function reviewCard(d){
     <div class="rv-f"><button class="btn primary" data-act="rv-approve" data-id="${d.id}" type="button">אשר</button><button class="btn ghost danger" data-act="rv-reject" data-id="${d.id}" type="button">זו לא חשבונית</button></div>
   </article>`;
 }
+// למעלה: הקבלות שמחכות לאישור, ככרטיסים עם הצילום שלהן. לחיצה פותחת חלון עם הקבלה בגדול ליד הפרטים.
+// למטה: כל הקבלות שכבר אושרו בתקופה, בטבלה לפי חודשים.
+const pendingDocs = () => S.docs.filter(d => d.review === 'pending').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 function renderReview(){
-  const list = S.docs.filter(d => d.review === 'pending').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const list = pendingDocs();
   const cnt = $('#reviewCnt'); cnt.textContent = list.length || ''; cnt.classList.toggle('hidden', !list.length);
   const el = $('#tab-review');
-  if (!list.length){ el.innerHTML = `<div class="card"><div class="empty"><b>אין מסמכים שממתינים לאישור</b><br>חשבוניות וקבלות של ספקים שיימצאו במייל או שתעלה יופיעו כאן לבדיקה, לפני שהן נכנסות להתאמה. חשבוניות שהעסק שלך הוציא מאושרות אוטומטית.</div></div>`; return; }
-  el.innerHTML = `<div class="card"><div class="card-h"><h2>ממתינות לאישור</h2><span class="meta">${list.length} מסמכי הוצאה. בדוק את מה שה-AI קרא, תקן אם צריך ואשר. רק מסמך מאושר נכנס להתאמה ולדוח. חשבוניות שהעסק שלך הוציא מאושרות אוטומטית.</span><div class="actions"><button class="btn" data-act="rv-approve-all" type="button">אשר הכל (${list.length})</button></div></div></div>`
-    + `<datalist id="catList">${categoryList().map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>`
-    + list.map(reviewCard).join('');
+  const pend = `<section class="rv-sec">
+      <div class="sec-h"><h2>מחכות לאישור שלך <span class="pill">${list.length}</span></h2>
+        <span class="meta">${list.length ? 'לחץ על קבלה כדי לראות אותה בגדול, לבדוק את מה שה-AI קרא ולאשר.' : 'אין כרגע קבלות שמחכות לאישור.'}</span>
+        ${list.length > 1 ? `<div class="actions"><button class="btn" data-act="rv-approve-all" type="button">אשר הכל (${list.length})</button></div>` : ''}</div>
+      <div class="thumbs">
+        <label class="thumb add" for="fileDocs"><span class="add-ic" aria-hidden="true">+</span><b>הוסף קבלה</b><span>צלם או העלה קובץ</span></label>
+        ${list.map(d => { const dup = findDup(d); return `<button class="thumb" data-act="rv-open" data-id="${d.id}" type="button">
+          <span class="th-img" data-thumb="${d.id}">${thumbInner(thumbCache.get(d.id))}</span>
+          <span class="th-b"><span class="th-v">${esc(d.vendor)}</span><span class="th-a num">${esc(fmtMoney(d.amount, d.currency))}</span>
+          <span class="th-s">${d.date ? fmtDateLong(d.date) : 'בלי תאריך'} · ${esc(DOC_TYPES[d.docType] || 'מסמך')}</span>
+          ${dup ? '<span class="chip warn">ייתכן שכפול</span>' : ''}</span></button>`; }).join('')}
+      </div></section>`;
+  const dirs = [['expense', 'הוצאות'], ['income', 'הכנסות'], ['all', 'הכל']];
+  const appr = `<section class="card rv-appr">
+      <div class="card-h"><h2>קבלות שאושרו <span class="pill" id="apprCnt"></span></h2><span class="meta" id="apprRangeLbl"></span>
+        <div class="actions"><div class="filters">${dirs.map(([k, l]) => `<button class="chipf" data-act="appr-dir" data-dir="${k}" aria-pressed="${(UI.apprDir || 'expense') === k}" type="button">${l}</button>`).join('')}</div>
+        <input type="search" id="apprSearch" placeholder="חיפוש ספק, מספר או סכום" value="${esc(UI.apprQ || '')}" aria-label="חיפוש בקבלות שאושרו"></div></div>
+      <div class="appr-range" role="group" aria-label="תאריכים של הקבלות שאושרו"><span class="lbl">תאריכים</span>
+        <div class="filters">${APPR_PRESETS.map(([k, l]) => `<button class="chipf" data-act="appr-range" data-p="${k}" type="button">${l}</button>`).join('')}</div>
+        <div class="appr-dates"><label>מתאריך<input type="date" id="apprFrom"></label><label>עד תאריך<input type="date" id="apprTo"></label></div></div>
+      <div id="apprBody"></div></section>`;
+  el.innerHTML = `<datalist id="catList">${categoryList().map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>` + pend + appr;
+  renderApproved();
+  observeThumbs();
+}
+// סרגל התאריכים של הטבלה. הוא משנה רק את הטבלה הזו, לא את התקופה בשאר האתר
+const APPR_PRESETS = [['month', 'החודש'], ['prev', 'החודש הקודם'], ['3m', '3 חודשים'], ['ytd', 'מתחילת השנה'], ['all', 'הכל']];
+function apprRange(){
+  if (!UI.apprRange){
+    try { const j = JSON.parse(localStorage.getItem('kc.apprRange') || 'null'); if (j?.preset) UI.apprRange = j; } catch {}
+    UI.apprRange = UI.apprRange || { preset: 'all' };
+  }
+  const r = UI.apprRange, cur = todayISO().slice(0, 7);
+  switch (r.preset){
+    case 'month': return { from: cur + '-01', to: monthEnd(cur) };
+    case 'prev': { const p = prevYm(cur); return { from: p + '-01', to: monthEnd(p) }; }
+    case '3m': return { from: prevYm(prevYm(cur)) + '-01', to: monthEnd(cur) };
+    case 'ytd': return { from: cur.slice(0, 4) + '-01-01', to: monthEnd(cur) };
+    case 'custom': return { from: r.from || '', to: r.to || '' };
+    default: return { from: '', to: '' };
+  }
+}
+function setApprRange(r){
+  UI.apprRange = r; UI.apprLimit = 200;
+  try { localStorage.setItem('kc.apprRange', JSON.stringify(r)); } catch {}
+  renderApproved();
+}
+function renderApproved(){
+  const box = $('#apprBody'); if (!box) return;
+  const R = apprRange(), dir = UI.apprDir || 'expense', q = (UI.apprQ || '').trim().toLowerCase();
+  const inRange = d => (!R.from && !R.to) || (!!d.date && (!R.from || d.date >= R.from) && (!R.to || d.date <= R.to));
+  for (const b of $$('[data-act="appr-range"]')) b.setAttribute('aria-pressed', String(b.dataset.p === UI.apprRange.preset));
+  const fi = $('#apprFrom'), ti = $('#apprTo');
+  if (fi && document.activeElement !== fi) fi.value = R.from;
+  if (ti && document.activeElement !== ti) ti.value = R.to;
+  const lbl = $('#apprRangeLbl');
+  if (lbl) lbl.textContent = !R.from && !R.to ? 'כל התאריכים' : R.from && R.to ? `${fmtDateLong(R.from)} עד ${fmtDateLong(R.to)}` : R.from ? `מ-${fmtDateLong(R.from)}` : `עד ${fmtDateLong(R.to)}`;
+  const list = S.docs.filter(d => isApproved(d) && inRange(d) && (dir === 'all' || d.dir === dir)
+      && (!q || [d.vendor, d.customer, d.number, d.amount, d.desc, d.category].join(' ').toLowerCase().includes(q)))
+    .sort((a, b) => (b.date || '0').localeCompare(a.date || '0'));
+  $('#apprCnt').textContent = list.length;
+  if (!list.length){ box.innerHTML = `<div class="empty">${q ? 'לא נמצאו קבלות בחיפוש הזה.' : 'אין קבלות מאושרות בתאריכים האלה.'}</div>`; return; }
+  const shown = list.slice(0, UI.apprLimit || 200);
+  const groups = [];
+  for (const d of shown){ const k = d.date ? d.date.slice(0, 7) : ''; let g = groups[groups.length - 1]; if (!g || g.k !== k){ g = { k, docs: [] }; groups.push(g); } g.docs.push(d); }
+  const sumOf = (l, f) => l.filter(d => (d.currency || 'ILS') === 'ILS').reduce((a, d) => a + (Number(d[f]) || 0), 0);
+  const src = d => d.origin === 'upload' ? 'העלאה' : 'מייל';
+  box.innerHTML = `<div class="tbl-wrap"><table class="appr-t"><thead><tr><th>תאריך</th><th>${dir === 'income' ? 'לקוח' : 'ספק'}</th><th class="h-sm">מספר</th><th class="h-sm">סוג מסמך</th><th class="h-sm">מקור</th><th>התאמה</th><th class="amt">סכום כולל מע״מ</th><th class="amt h-sm">מע״מ</th><th></th></tr></thead>
+    ${groups.map(g => `<tbody><tr class="mrow"><td colspan="6"><b>${g.k ? esc(monthName(g.k)) : 'בלי תאריך'}</b> <span class="muted">(${g.docs.length})</span></td><td class="amt"><b>${esc(fmtMoney(sumOf(g.docs, 'amount')))}</b></td><td class="amt h-sm">${esc(fmtMoney(sumOf(g.docs, 'vat')))}</td><td></td></tr>
+      ${g.docs.map(d => `<tr><td class="dt">${d.date ? fmtDateLong(d.date) : ''}</td>
+        <td>${canView(d) ? `<button class="linkbtn strong" data-act="view-doc" data-d="${d.id}" type="button">${esc(d.dir === 'income' ? (d.customer || d.vendor) : d.vendor)}</button>` : `<b>${esc(d.dir === 'income' ? (d.customer || d.vendor) : d.vendor)}</b>`}${d.category ? `<div class="sub">${esc(d.category)}</div>` : ''}</td>
+        <td class="h-sm num">${esc(d.number || '')}</td><td class="h-sm">${esc(DOC_TYPES[d.docType] || '')}</td><td class="h-sm sub">${src(d)}</td>
+        <td>${d._tx.length ? '<span class="chip ok">מותאם</span>' : '<span class="chip muted">ללא תנועה</span>'}</td>
+        <td class="amt">${esc(fmtMoney(d.amount, d.currency))}</td><td class="amt h-sm">${d.vat != null ? esc(fmtMoney(d.vat, d.currency)) : ''}</td>
+        <td class="act">${canView(d) ? `<button class="iconbtn" data-act="view-doc" data-d="${d.id}" aria-label="הצג את הקבלה" title="הצג את הקבלה" type="button">${EYE}</button>` : ''}<button class="iconbtn" data-act="doc" data-id="${d.id}" aria-label="עריכת המסמך" title="עריכה" type="button">⋯</button></td></tr>`).join('')}</tbody>`).join('')}
+    </table></div>${list.length > shown.length ? `<button class="more" data-act="appr-more" type="button">הצג עוד ${Math.min(200, list.length - shown.length)} מתוך ${list.length - shown.length} שנותרו</button>` : ''}`;
+}
+const EYE = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+// תמונות קטנות של הקבלות. נטענות רק כשהכרטיס נראה על המסך, שלוש בכל פעם
+const thumbCache = new Map();
+let thumbQ = [], thumbActive = 0, thumbObs = null;
+function thumbInner(t){
+  if (!t) return '<span class="th-ph sk"></span>';
+  if (t.url) return `<img src="${t.url}" alt="" loading="lazy">`;
+  if (t.text != null) return `<span class="th-text"><b>${esc(t.subject || '')}</b>${esc(t.text)}</span>`;
+  return `<span class="th-ph">${t.none ? 'אין צילום שמור' : 'אין תצוגה מקדימה'}</span>`;
+}
+function observeThumbs(){
+  thumbObs?.disconnect();
+  const els = $$('[data-thumb]').filter(e => !thumbCache.has(e.dataset.thumb));
+  if (!els.length) return;
+  if (!('IntersectionObserver' in window)){ els.forEach(e => queueThumb(e.dataset.thumb)); return; }
+  thumbObs = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting){ thumbObs.unobserve(e.target); queueThumb(e.target.dataset.thumb); } }, { rootMargin: '300px' });
+  els.forEach(e => thumbObs.observe(e));
+}
+function queueThumb(id){ if (thumbCache.has(id) || thumbQ.includes(id)) return; thumbQ.push(id); pumpThumbs(); }
+function pumpThumbs(){
+  while (thumbActive < 3 && thumbQ.length){
+    const id = thumbQ.shift(); thumbActive++;
+    makeThumb(id).catch(() => ({ err: true })).then(t => {
+      if (t?.retry) return; // התחברות או אינטרנט: ננסה שוב בפעם הבאה
+      thumbCache.set(id, t);
+      for (const el of $$(`[data-thumb="${id}"]`)) el.innerHTML = thumbInner(t);
+    }).finally(() => { thumbActive--; pumpThumbs(); });
+  }
+}
+async function makeThumb(id){
+  const d = S.docs.find(x => x.id === id); if (!d) return { none: true };
+  const tries = docSources(d);
+  if (!tries.length) return { none: true };
+  let f = null;
+  for (const q of tries){ try { f = await fetchDocFile(q); break; } catch (e){ if (isFatal(e)) return { retry: true }; } }
+  if (!f) return { err: true };
+  if (f.text) return { text: (f.text.body || '').slice(0, 500), subject: f.text.subject || '' };
+  const W = 360, c = document.createElement('canvas');
+  if (f.mime.startsWith('image/')){
+    try {
+      const bmp = await createImageBitmap(f.blob);
+      const w = Math.min(W, bmp.width), h = Math.round(bmp.height * w / bmp.width);
+      c.width = w; c.height = h; c.getContext('2d').drawImage(bmp, 0, 0, w, h); bmp.close?.();
+      return { url: c.toDataURL('image/jpeg', .82) };
+    } catch { return { err: true }; }
+  }
+  if (f.mime === 'application/pdf'){
+    const lib = await loadPdfJs();
+    const pdf = await lib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()), ...PDF_OPTS }).promise;
+    try {
+      const page = await pdf.getPage(1);
+      const vp = page.getViewport({ scale: W / page.getViewport({ scale: 1 }).width });
+      c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      return { url: c.toDataURL('image/jpeg', .85) };
+    } finally { pdf.destroy(); }
+  }
+  return { err: true };
+}
+
+// חלון האישור: הקבלה בגדול בצד אחד, והפרטים לבדיקה ולאישור בצד השני
+let rvmSeq = 0;
+function openReviewModal(id){
+  const list = pendingDocs(), i = list.findIndex(d => d.id === id);
+  if (i < 0){ closeModal(); return; }
+  const d = list[i], seq = ++rvmSeq;
+  UI.rvmId = id;
+  const nav = `<div class="rvm-nav"><span class="muted">${i + 1} מתוך ${list.length}</span>
+    <button class="btn small" data-act="rvm-go" data-id="${list[i - 1]?.id || ''}" ${i ? '' : 'disabled'} type="button" aria-label="הקבלה הקודמת">→ הקודמת</button>
+    <button class="btn small" data-act="rvm-go" data-id="${list[i + 1]?.id || ''}" ${i < list.length - 1 ? '' : 'disabled'} type="button" aria-label="הקבלה הבאה">הבאה ←</button></div>`;
+  $('#modalRoot').innerHTML = `<div class="overlay" data-act="close-overlay"><div class="modal rvm" role="dialog" aria-modal="true" aria-label="בדיקה ואישור של קבלה">
+    <div class="modal-h"><h3>בדיקה ואישור</h3>${nav}<button class="iconbtn" data-act="close" aria-label="סגור" type="button">×</button></div>
+    <div class="rvm-b"><div class="rvm-doc"><div class="dv-stage" id="rvmStage"><div class="dv-msg">טוען את הקבלה...</div></div></div>
+    <div class="rvm-form">${reviewCard(d)}</div></div></div></div>`;
+  showDocIn(d, () => seq === rvmSeq && $('#rvmStage') ? $('#rvmStage') : null);
+}
+function rvmAfter(id){
+  // אחרי אישור או דחייה: עוברים לקבלה הבאה, או סוגרים אם לא נשארו
+  if (!$('#modalRoot .rvm')) return;
+  const list = pendingDocs();
+  const order = UI.rvmOrder || [];
+  const next = order.slice(order.indexOf(id) + 1).find(x => list.some(d => d.id === x)) || list[0]?.id;
+  if (next) openReviewModal(next); else { closeModal(); toast('סיימת! אין עוד קבלות שמחכות לאישור.'); }
+}
+// אישור בלי לפתוח את הקבלה: מה שתוקן בטיוטה נשמר, והשאר כמו שה-AI קרא
+function applyDraft(d){
+  const dr = UI.rvDraft[d.id]; if (!dr) return;
+  const get = f => { const v = f in dr ? dr[f] : d[f]; return { value: v == null ? '' : String(v), checked: !!v }; };
+  readReview({ querySelector: sel => get(sel.match(/data-f="(\w+)"/)[1]) }, d);
 }
 function readReview(card, d){
   const v = f => card.querySelector(`[data-f="${f}"]`);
@@ -2207,9 +2379,23 @@ async function driveBackfill(){
 }
 function syncInputs(){ const p = period(); $('#pFrom').value = p.from; $('#pTo').value = p.to; $('#gq').value = S.settings.gmailQuery || DEFAULT_QUERY; }
 const TABS = ['board','goal','income','expense','vat','recurring','donations','review','report'];
+// כותרת והסבר קצר בראש כל מסך, כדי שיהיה ברור מה רואים בו ומה עושים בו
+const PAGE_INFO = {
+  board: ['לוח עבודה', 'מעלים כאן דפי בנק ואשראי וסורקים את המייל, והאתר מחבר כל תנועה לחשבונית שלה.'],
+  goal: ['יעד 100%', 'כמה מהתנועות מתחילת 2026 כבר סגורות, בכל חשבון בנק וכרטיס אשראי. המטרה: כל תנועה מ-100 ₪ ומעלה מותאמת.'],
+  income: ['הכנסות', 'כל הכסף שנכנס לחשבונות הבנק, ודוח התאמה חודשי מול החשבוניות שהוצאת.'],
+  expense: ['הוצאות', 'כל הכסף שיצא מהבנק ומכרטיסי האשראי, לפי ספק.'],
+  vat: ['מע״מ', 'מע״מ על עסקאות מול מע״מ על תשומות, וכמה צריך לשלם לתקופה.'],
+  recurring: ['הוראות קבע', 'תשלומים קבועים כמו ביטוחים, הלוואות ומנויים. הם לא נכללים בדוח החוסרים.'],
+  donations: ['תרומות', 'תרומות לפי סעיף 46 והזיכוי במס שמגיע עליהן. הן לא נכללות בדוח החוסרים.'],
+  review: ['ממתינות לאישור', 'למעלה הקבלות שמחכות לאישור שלך, עם הצילום שלהן. למטה כל הקבלות שכבר אושרו.'],
+  report: ['דוח חוסרים', 'תנועות שעדיין חסרה להן חשבונית או קבלה, מסודרות לפי ספק, כדי לבקש אותן.']
+};
 function switchTab(tab){
   UI.tab = tab;
   document.body.dataset.tab = tab;
+  const info = PAGE_INFO[tab];
+  if (info && $('#pageTitle')){ $('#pageTitle').textContent = info[0]; $('#pageDesc').textContent = info[1]; }
   for (const b of $$('.tab')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
   for (const t of TABS) $('#tab-' + t).classList.toggle('hidden', t !== tab);
   setSideOpen(false);
@@ -2386,6 +2572,7 @@ $('#btnAskStop').addEventListener('click', () => askCtl?.abort());
 $('#askQ').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask(); });
 $('#txSearch').addEventListener('input', () => { UI.txLimit = 150; renderBank(); });
 $('#docSearch').addEventListener('input', () => { UI.docLimit = 150; renderDocs(); });
+document.addEventListener('input', e => { if (e.target.id === 'apprSearch'){ UI.apprQ = e.target.value; UI.apprLimit = 200; renderApproved(); } });
 $('#gq').addEventListener('change', e => { S.settings.gmailQuery = e.target.value; markDirty('settings'); });
 for (const id of ['#pFrom', '#pTo']) $(id).addEventListener('change', () => {
   const f = $('#pFrom').value, t = $('#pTo').value;
@@ -2396,7 +2583,7 @@ for (const b of $$('.tab')) b.addEventListener('click', () => switchTab(b.datase
 document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if ($('#viewRoot')?.innerHTML) closeDocView(); else if ($('#modalRoot').innerHTML) closeModal(); else if (document.body.classList.contains('side-open')) setSideOpen(false); else if (!$('#askPanel').classList.contains('hidden')) setAsk(false); });
 // שומרים טיוטה של מה שהקלדת בכרטיסי האישור, כדי שרענון של המסך לא ימחק אותה
 function rvDraftCapture(e){
-  const f = e.target.dataset?.f, card = e.target.closest?.('#tab-review .rv');
+  const f = e.target.dataset?.f, card = e.target.closest?.('.rv[data-id]');
   if (!f || !card) return;
   const id = card.dataset.id;
   (UI.rvDraft[id] = UI.rvDraft[id] || {})[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
@@ -2404,6 +2591,12 @@ function rvDraftCapture(e){
 }
 document.addEventListener('change', rvDraftCapture);
 document.addEventListener('change', e => { if (e.target.id === 'incMonth'){ UI.incMonth = e.target.value; renderFlows(); } });
+document.addEventListener('change', e => {
+  if (e.target.id !== 'apprFrom' && e.target.id !== 'apprTo') return;
+  let from = $('#apprFrom').value, to = $('#apprTo').value;
+  if (from && to && from > to) [from, to] = [to, from];
+  setApprRange({ preset: 'custom', from, to });
+});
 document.addEventListener('input', rvDraftCapture);
 document.addEventListener('input', e => { if (e.target.id === 'linkSearch'){ const v = e.target.value; const id = e.target.dataset.tx; clearTimeout(UI.lt); UI.lt = setTimeout(() => { openLink(id, v); const i = $('#linkSearch'); if (i){ i.focus(); i.setSelectionRange(v.length, v.length); } }, 250); } });
 document.addEventListener('click', e => {
@@ -2462,26 +2655,36 @@ document.addEventListener('click', e => {
     case 'goto-review': switchTab('review'); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
     case 'rv-approve': {
       const d = S.docs.find(x => x.id === id), card = el.closest('.rv'); if (!d || !card) break;
+      UI.rvmOrder = pendingDocs().map(x => x.id);
       readReview(card, d); d.review = 'approved';
       markDirty('docs'); localMatch(); rederive(); renderAll();
       const t = d._tx[0];
       toast(t ? `אושר והותאם לתנועה: ${t.merchant || t.desc}, ${fmtMoney(t.amount)}` : 'אושר. עוד לא נמצאה תנועה מתאימה.');
+      rvmAfter(id);
       break;
     }
     case 'rv-approve-all': {
+      if (el.dataset.sure !== '1'){ el.dataset.sure = '1'; el.textContent = `לאשר את כל ה-${pendingDocs().length} בלי לבדוק? לחץ שוב`; break; }
       let n = 0;
-      for (const card of $$('#tab-review .rv')){ const d = S.docs.find(x => x.id === card.dataset.id); if (d){ readReview(card, d); d.review = 'approved'; n++; } }
+      for (const d of pendingDocs()){ applyDraft(d); d.review = 'approved'; n++; }
       markDirty('docs'); localMatch(); rederive(); renderAll();
       toast(`${n} מסמכים אושרו.`);
       break;
     }
+    case 'rv-open': UI.rvmOrder = pendingDocs().map(x => x.id); openReviewModal(id); break;
+    case 'rvm-go': if (id) openReviewModal(id); break;
+    case 'appr-dir': UI.apprDir = el.dataset.dir; UI.apprLimit = 200; renderReview(); break;
+    case 'appr-more': UI.apprLimit = (UI.apprLimit || 200) + 200; renderApproved(); break;
+    case 'appr-range': setApprRange({ preset: el.dataset.p }); break;
     case 'rv-reject': {
       if (el.dataset.sure !== '1'){ el.dataset.sure = '1'; el.textContent = 'בטוח? לחץ שוב'; break; }
       const d = S.docs.find(x => x.id === id); if (!d) break;
+      UI.rvmOrder = pendingDocs().map(x => x.id);
       d.review = 'rejected'; delete UI.rvDraft[id]; trashIfOrphan(d);
       S.links = S.links.filter(l => l.d !== id);
       markDirty('docs', 'links'); rederive(); renderAll();
       toast('המסמך הוסר מהרשימה.');
+      rvmAfter(id);
       break;
     }
     case 'save-doc': {
