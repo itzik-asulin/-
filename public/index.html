@@ -12,7 +12,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app.css" id="cssMain">
+<script src="/look.js"></script>
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 </head>
 <body data-tab="board">
@@ -69,8 +70,10 @@
     <div class="content">
       <div class="page-head" id="pageHead"><h2 id="pageTitle">לוח עבודה</h2><p id="pageDesc">מעלים כאן דפי בנק ואשראי וסורקים את המייל, והאתר מחבר כל תנועה לחשבונית שלה.</p></div>
       <div id="demoBanner"></div>
-      <section class="today" id="todayBar" aria-label="מה חדש"></section>
-      <section class="summary" id="summary" aria-label="סיכום"></section>
+      <div class="cmd" id="cmd">
+        <section class="today" id="todayBar" aria-label="מה חדש"></section>
+        <section class="summary" id="summary" aria-label="סיכום"></section>
+      </div>
       <div class="jobs" id="jobs"></div>
 
 

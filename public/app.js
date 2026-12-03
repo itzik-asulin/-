@@ -201,6 +201,7 @@ function showLogin(missing = []){
 function hideLogin(){ $('#loginRoot').innerHTML = ''; if (location.search) history.replaceState(null, '', location.pathname + location.hash); }
 
 async function init(){
+  document.body.classList.add('intro'); setTimeout(() => document.body.classList.remove('intro'), 2000);
   let me;
   const qs = new URLSearchParams(location.search);
   try { me = await api('/me'); }
@@ -225,6 +226,7 @@ async function init(){
     toast('האישור ב-Google לא הושלם. אפשר לנסות שוב מההגדרות.', 6000);
   }
   if (dirty.size) flush();
+  applyLook(S.settings.look);
   syncInputs(); rederive(); renderAll();
   if (back) openSettings();
   touchSeen();
@@ -1402,6 +1404,41 @@ function renderBanner(){
   if (!S.demo){ el.innerHTML = ''; return; }
   el.innerHTML = `<div class="banner"><div class="grow"><strong>אלה נתוני דוגמה.</strong> כך ייראו הנתונים שלך. כשתעלה קובץ מהבנק או תסרוק את המייל, הדוגמה תימחק לבד.</div><button class="btn small" data-act="clear-demo" type="button">התחל עם לוח ריק</button></div>`;
 }
+/* ============================== עיצוב חדש / עיצוב קודם ============================== */
+// ההגדרה נשמרת בהגדרות (משותפת לכל המכשירים) וגם במכשיר, כדי ש-look.js יטען את העיצוב הנכון עוד לפני שהדף מצויר
+const isClassic = () => document.documentElement.dataset.look === 'classic';
+const repInk = () => isClassic() ? '#1d3b66' : '#1c1917';
+function applyLook(v){
+  const classic = v === 'classic';
+  try { localStorage.setItem('kcLook', classic ? 'classic' : 'new'); } catch {}
+  if (classic === isClassic()) return false;
+  const root = document.documentElement, old = $('#cssMain'), nl = document.createElement('link');
+  if (classic) root.dataset.look = 'classic'; else delete root.dataset.look;
+  nl.rel = 'stylesheet'; nl.href = classic ? '/classic.css' : '/app.css';
+  nl.onload = () => { if (old) old.remove(); nl.id = 'cssMain'; };
+  if (old) old.after(nl); else document.head.appendChild(nl);
+  return true;
+}
+// מספרים שעולים מאפס עד הערך: בכניסה לאתר ובכל מעבר בין לשוניות (רק בעיצוב החדש)
+const calmMotion = () => isClassic() || matchMedia('(prefers-reduced-motion: reduce)').matches;
+function rollNum(el){
+  const txt = el.textContent, m = /\d[\d,]*(?:\.\d+)?/.exec(txt); if (!m) return;
+  const end = parseFloat(m[0].replace(/,/g, '')); if (!end) return;
+  const dec = (m[0].split('.')[1] || '').length, pre = txt.slice(0, m.index), post = txt.slice(m.index + m[0].length);
+  const fmt = v => v.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  const t0 = performance.now(), dur = 900;
+  const step = now => { if (!el.isConnected) return; const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3); el.textContent = k < 1 ? pre + fmt(end * e) + post : txt; if (k < 1) requestAnimationFrame(step); };
+  el.textContent = pre + fmt(0) + post; requestAnimationFrame(step);
+}
+function countUp(root){ if (!calmMotion()) root.querySelectorAll('.tile .v').forEach(rollNum); }
+// במעבר ללשונית: הלוח הכהה עולה מחדש והמספר הגדול שלו רץ
+function playTab(tab){
+  if (calmMotion() || document.body.classList.contains('intro')) return;
+  const root = tab === 'board' ? $('#cmd') : $('#tab-' + tab); if (!root) return;
+  const panels = tab === 'board' ? [root] : [...root.querySelectorAll('.hero')];
+  for (const p of panels){ p.classList.remove('kc-in'); void p.offsetWidth; p.classList.add('kc-in'); }
+  root.querySelectorAll(tab === 'board' ? '.tile .v' : '.hero-v').forEach(rollNum);
+}
 function renderSummary(){
   const s = stats();
   const pct = s.need.length ? Math.round(100 * s.covered.length / s.need.length) : 0;
@@ -1412,7 +1449,13 @@ function renderSummary(){
     { cls: 'info', k: 'מסמכים ללא תנועה', v: s.orphans.length, sub: 'חשבוניות שלא מצאתי להן חיוב', go: 'orphans' },
     { cls: 'ok', k: 'מגובות במסמך', v: `${pct}%`, sub: `${s.covered.length} מתוך ${s.need.length} תנועות שדורשות מסמך`, meter: pct, go: 'complete' }
   ];
-  $('#summary').innerHTML = tiles.map(t => `<button class="tile ${t.cls}${t.v === 0 ? ' zero' : ''}" data-act="goto" data-go="${t.go}" type="button"><div class="k">${t.k}</div><div class="v">${t.v}</div><div class="s">${esc(t.sub)}</div>${t.meter != null ? `<div class="meter"><i style="width:${t.meter}%"></i></div>` : ''}</button>`).join('');
+  // האחוז מוצג כטבעת זהב; שאר המספרים גדולים. בכניסה לאתר המספרים עולים מאפס
+  $('#summary').innerHTML = tiles.map(t => t.meter != null && isClassic()
+    ? `<button class="tile ${t.cls}" data-act="goto" data-go="${t.go}" type="button"><div class="k">${t.k}</div><div class="v">${t.v}</div><div class="s">${esc(t.sub)}</div><div class="meter"><i style="width:${t.meter}%"></i></div></button>`
+    : t.meter != null
+    ? `<button class="tile ${t.cls} has-ring" data-act="goto" data-go="${t.go}" type="button"><div class="ring"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="kcRing" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6d98c"/><stop offset="1" stop-color="#d29a35"/></linearGradient></defs><circle class="rb" cx="50" cy="50" r="43"/><circle class="rf" cx="50" cy="50" r="43" pathLength="100" stroke-dasharray="${t.meter} 100"/></svg><div class="v">${t.v}</div></div><div class="ring-t"><div class="k">${t.k}</div><div class="s">${esc(t.sub)}</div></div></button>`
+    : `<button class="tile ${t.cls}${t.v === 0 ? ' zero' : ''}" data-act="goto" data-go="${t.go}" type="button"><div class="k">${t.k}</div><div class="v">${t.v}</div><div class="s">${esc(t.sub)}</div></button>`).join('');
+  if (document.body.classList.contains('intro')) countUp($('#summary'));
   const cnt = s.missing.length + s.noInv.length;
   $('#reportCnt').textContent = cnt ? cnt : '';
   $('#reportCnt').classList.toggle('hidden', !cnt);
@@ -1516,6 +1559,7 @@ async function fetchDocFile(q){
   const type = (r.headers.get('content-type') || '').split(';')[0].trim();
   const out = type === 'application/json' ? await r.json()
     : { blob: await r.blob(), mime: type, name: decodeURIComponent((r.headers.get('content-disposition') || '').match(/filename\*=UTF-8''([^;]+)/)?.[1] || 'receipt') };
+  if (!out.text && !out.blob) throw { code: 'server_error' };
   dvCache.set(key, out);
   if (dvCache.size > 40) dvCache.delete(dvCache.keys().next().value);
   return out;
@@ -2072,7 +2116,7 @@ function incomePrintHtml(ym){
   const row = (label, n, sum, cls = '') => `<tr class="${cls}"><td>${label}</td><td class="num">${n}</td><td class="amt">${esc(fmtMoney(sum))}</td></tr>`;
   const accounts = [...new Set(r.bank.map(t => srcOf(t)?.label).filter(Boolean))];
   return `<header class="p-head"><div><div class="p-brand">${REPORT_LOGO}<span>Ka-<span class="kc-ching">Ching</span></span></div><div class="p-title">התאמת הכנסות: בנק מול חשבוניות · ${esc(name)}</div>${biz ? `<div class="p-biz">${esc(biz)}</div>` : ''}</div><div class="p-meta">תקופה: ${fmtDateLong(r.p.from)} עד ${fmtDateLong(r.p.to)}<br>הופק: ${fmtDateLong(todayISO())}${S.demo ? '<br><b>נתוני דוגמה</b>' : ''}</div></header>
-    <section class="p-sec p-summary"><h2 style="border-color:#1d3b66">סיכום</h2>
+    <section class="p-sec p-summary"><h2 style="border-color:${repInk()}">סיכום</h2>
       <table class="sumt"><thead><tr><th></th><th class="num">מספר</th><th class="amt">סכום</th></tr></thead>
         <tbody><tr class="vrow"><td colspan="3"><b>כסף שנכנס לחשבונות הבנק</b></td></tr>
           ${row('מותאם לחשבונית או קבלה', r.matched.length, sumAmt(r.matched), 'ok')}
@@ -2288,14 +2332,14 @@ function vatPrintHtml(p = period()){
   const r = vatReport(p), biz = (S.settings.bizNames.split(',')[0] || '').trim();
   const t = (list, kind) => list.length ? `<table><thead><tr><th>תאריך</th><th>${kind === 'out' ? 'לקוח' : 'ספק'}</th><th>${kind === 'out' ? 'סוג' : 'ח.פ'}</th><th>מספר</th><th class="amt">לפני מע״מ</th><th class="amt">מע״מ</th><th class="amt">סה״כ</th></tr></thead><tbody>${list.map(x => `<tr><td class="dt">${fmtDateLong(x.d.date)}</td><td>${esc(kind === 'out' ? (x.d.customer || x.d.desc || x.d.vendor) : x.d.vendor)}${x.why ? `<div class="sub">${esc(x.why)}</div>` : ''}</td><td class="sub">${esc(kind === 'out' ? DOC_TYPES[x.d.docType] : (x.d.taxId || ''))}</td><td>${esc(x.d.number || '')}</td><td class="amt">${esc(fmtMoney(x.net))}</td><td class="amt"><b>${esc(fmtMoney(x.vat))}</b></td><td class="amt">${esc(fmtMoney(x.total))}</td></tr>`).join('')}</tbody></table>` : '<div class="none">אין.</div>';
   return `<header class="p-head"><div><div class="p-brand">${REPORT_LOGO}<span>Ka-<span class="kc-ching">Ching</span></span></div><div class="p-title">חישוב מע״מ · ${esc(periodLabel(r.p))}</div>${biz ? `<div class="p-biz">${esc(biz)}</div>` : ''}</div><div class="p-meta">תקופה: ${fmtDateLong(r.p.from)} עד ${fmtDateLong(r.p.to)}<br>הופק: ${fmtDateLong(todayISO())}</div></header>
-    <section class="p-sec p-summary"><h2 style="border-color:#1d3b66">סיכום</h2><table class="sumt"><thead><tr><th></th><th class="amt">לפני מע״מ</th><th class="amt">מע״מ</th></tr></thead><tbody>
+    <section class="p-sec p-summary"><h2 style="border-color:${repInk()}">סיכום</h2><table class="sumt"><thead><tr><th></th><th class="amt">לפני מע״מ</th><th class="amt">מע״מ</th></tr></thead><tbody>
       <tr><td>עסקאות</td><td class="amt">${esc(fmtMoney(r.outNet))}</td><td class="amt">${esc(fmtMoney(r.outVat))}</td></tr>
       <tr><td>תשומות לקיזוז</td><td class="amt">${esc(fmtMoney(r.inNet))}</td><td class="amt">${esc(fmtMoney(r.inVat))}</td></tr>
       <tr class="tot"><td>${r.net >= 0 ? 'מע״מ לתשלום' : 'מע״מ להחזר'}, לפי החשבוניות התקינות</td><td></td><td class="amt">${esc(fmtMoney(Math.abs(r.net)))}</td></tr>
       <tr><td>${r.netAll >= 0 ? 'לתשלום' : 'להחזר'} אם כל המסמכים יהיו תקינים</td><td></td><td class="amt">${esc(fmtMoney(Math.abs(r.netAll)))}</td></tr></tbody></table>
       <div class="meta">מע״מ ${Math.round(vatRate(r.p.to) * 100)}%, לפי מסמכים שאושרו. הערכה בלבד: לא כולל הגבלות קיזוז ברכב, כיבוד וטלפון.${r.review.length ? ` ${r.review.length} חשבוניות בלי מספר הקצאה (${esc(fmtMoney(r.reviewVat))} מע״מ) לא קוזזו.` : ''}</div></section>
     <section class="p-sec"><h2 style="border-color:#067647">עסקאות <span class="cnt">${r.out.length}</span></h2>${t(r.out, 'out')}</section>
-    <section class="p-sec"><h2 style="border-color:#1d3b66">תשומות לקיזוז <span class="cnt">${r.inp.length}</span></h2>${t(r.inp, 'in')}</section>
+    <section class="p-sec"><h2 style="border-color:${repInk()}">תשומות לקיזוז <span class="cnt">${r.inp.length}</span></h2>${t(r.inp, 'in')}</section>
     ${r.review.length ? `<section class="p-sec"><h2 style="border-color:#b42318">חסר מספר הקצאה <span class="cnt">${r.review.length}</span></h2>${t(r.review, 'in')}</section>` : ''}
     ${r.maybe.length ? `<section class="p-sec"><h2 style="border-color:#b54708">קבלות ואישורי תשלום בלי חשבונית מס <span class="cnt">${r.maybe.length}</span></h2>${t(r.maybe, 'in')}</section>` : ''}
     ${r.skipped.length ? `<section class="p-sec"><h2 style="border-color:#98a2b3">לא נכלל: תרומות, חו״ל, עוסקים פטורים <span class="cnt">${r.skipped.length}</span></h2>${t(r.skipped, 'in')}</section>` : ''}
@@ -2482,7 +2526,9 @@ function openDoc(id){
 }
 function openSettings(){
   const s = S.settings;
+  const look = isClassic() ? 'classic' : 'new';
   modal('הגדרות', `
+    <div class="field"><span class="look-l">עיצוב האתר</span><div class="look-sw" role="group" aria-label="עיצוב האתר">${[['new', 'עיצוב חדש', 'לוחות כהים, זהב ותנועה'], ['classic', 'עיצוב קודם', 'כמו שהיה עד עכשיו']].map(([v, t, d]) => `<button class="look-o${look === v ? ' on' : ''}" data-act="set-look" data-v="${v}" aria-pressed="${look === v}" type="button"><b>${t}</b><span>${d}</span></button>`).join('')}</div><div class="muted" style="font-size:12.5px">מתחלף מיד, ונשמר לכל מי שנכנס לאתר. אפשר לעבור הלוך ושוב מתי שרוצים.</div></div>
     ${CAP.me ? `<div class="status-list">${capsItems().map(capLine).join('')}</div>
     <div class="actions"><a class="btn small" href="/auth/login?consent=1&hint=${encodeURIComponent(CAP.me.email)}">התחבר מחדש ל-Google</a><button class="btn small" data-act="logout" type="button">התנתק</button></div>` : ''}
     ${CAP.me ? reportSettingsHtml() + driveSettingsHtml() : ''}
@@ -2609,6 +2655,7 @@ function switchTab(tab){
   if (info && $('#pageTitle')){ $('#pageTitle').textContent = info[0]; $('#pageDesc').textContent = info[1]; }
   for (const b of $$('.tab')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
   for (const t of TABS) $('#tab-' + t).classList.toggle('hidden', t !== tab);
+  playTab(tab);
   setSideOpen(false);
   if (location.hash !== '#' + tab) history.replaceState(null, '', location.pathname + '#' + tab);
 }
@@ -2645,7 +2692,7 @@ function printHtml(p = period()){
   const pending = S.docs.filter(d => d.review === 'pending').length;
   const orphansSec = `<section class="p-sec"><h2 style="border-color:#5d6b7e">מסמכים שלא נמצא להם חיוב <span class="cnt">${s.orphans.length}</span></h2>${s.orphans.length ? `<div class="meta">אולי שולמו במזומן, בחשבון אחר או בכרטיס שלא הועלה. מסמך שהוצאת ללקוח: בדוק שהכסף נכנס</div><table><thead><tr><th>תאריך</th><th>ספק</th><th>סוג</th><th>מספר</th><th class="amt">סכום</th></tr></thead><tbody>${[...s.orphans].sort((a, b) => (a.date || '').localeCompare(b.date || '')).map(d => `<tr><td class="dt">${fmtDateLong(d.date)}</td><td>${esc(d.vendor)}${d.dir === 'income' ? '<div class="sub">הוצאת ללקוח</div>' : ''}</td><td>${DOC_TYPES[d.docType]}</td><td>${esc(d.number)}</td><td class="amt">${esc(fmtMoney(d.amount, d.currency))}</td></tr>`).join('')}</tbody></table>` : '<div class="none">כל המסמכים בתקופה הותאמו לתנועה.</div>'}</section>`;
   return `<header class="p-head"><div><div class="p-brand">${REPORT_LOGO}<span>Ka-<span class="kc-ching">Ching</span></span></div><div class="p-title">דוח התאמת בנק וחשבוניות · ${esc(periodLabel(s.p))}</div>${biz ? `<div class="p-biz">${esc(biz)}</div>` : ''}</div><div class="p-meta">תקופה: ${fmtDateLong(s.p.from)} עד ${fmtDateLong(s.p.to)}<br>הופק: ${fmtDateLong(todayISO())}${S.demo ? '<br><b>נתוני דוגמה</b>' : ''}</div></header>
-    <section class="p-sec p-summary"><h2 style="border-color:#1d3b66">סיכום</h2>
+    <section class="p-sec p-summary"><h2 style="border-color:${repInk()}">סיכום</h2>
       <table class="sumt"><thead><tr><th>קטגוריה</th><th class="num">תנועות</th><th class="amt">סכום</th></tr></thead><tbody>
         ${sumRow('חסר מסמך (חשבונית או קבלה)', s.missing, 'bad')}${sumRow('חסרה חשבונית מס', s.noInv, 'warn')}${sumRow('לבדיקה', checkList)}${sumRow('יש חשבונית, אין קבלה', s.noRec)}${sumRow('מותאם ומלא', s.complete, 'ok')}${sumRow('לא נדרש מסמך', s.notNeeded)}${s.recurring.length ? sumRow('הוראות קבע (לא נכללות בדוח)', s.recurring) : ''}${s.donations.length ? sumRow('תרומות (לא נכללות בדוח)', s.donations) : ''}
         <tr><td>מסמכים שלא נמצא להם חיוב</td><td class="num">${s.orphans.length}</td><td class="amt">${esc(fmtMoney(orphanSum))}</td></tr>
@@ -3143,6 +3190,13 @@ document.addEventListener('click', e => {
       break;
     }
     case 'vat-period': { const x = vatPresets()[el.dataset.kind]; if (x){ S.settings.from = x.from; S.settings.to = x.to; markDirty('settings'); syncInputs(); renderAll(); } break; }
+    case 'set-look': {
+      const v = el.dataset.v === 'classic' ? 'classic' : 'new';
+      S.settings.look = v; markDirty('settings'); applyLook(v); renderAll();
+      for (const b of $$('.look-o')){ const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+      toast(v === 'classic' ? 'עברת לעיצוב הקודם.' : 'עברת לעיצוב החדש.');
+      break;
+    }
     case 'save-settings': {
       S.settings.bizNames = $('#setBiz').value.trim(); S.settings.aiMode = $('#setMode').value;
       if ($('#setGreet')) S.settings.greetName = $('#setGreet').value.trim().slice(0, 40);
